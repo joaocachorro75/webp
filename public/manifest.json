@@ -1,11 +1,11 @@
 {
-  "name": "WebTV",
+  "name": "Xtream Web Player",
   "short_name": "WebTV",
-  "description": "Assista canais, filmes e séries",
+  "description": "Assista canais ao vivo, filmes e séries",
   "start_url": "/",
   "display": "standalone",
-  "background_color": "#0a0502",
-  "theme_color": "#ff4e00",
+  "background_color": "#0B0C10",
+  "theme_color": "#F95715",
   "orientation": "any",
   "icons": [
     {

@@ -1,20 +1,22 @@
-<div align="center">
-<img width="1200" height="475" alt="GHBanner" src="https://github.com/user-attachments/assets/0aa67016-6eaf-458a-adb2-6e31a0763ed6" />
-</div>
+# Xtream Web Player
 
-# Run and deploy your AI Studio app
+Player web IPTV compatível com a API Xtream Codes (Canais ao Vivo, Filmes e Séries), com painel administrativo, suporte multi-servidor, PWA e deploy simplificado via Dockerfile no EasyPanel.
 
-This contains everything you need to run your app locally.
+## Deploy no EasyPanel (GitHub + Dockerfile)
 
-View your app in AI Studio: https://ai.studio/apps/da12e4a1-05e1-44e1-886c-6a62d3d2f784
+1. Crie um novo serviço **App** no EasyPanel apontando para este repositório GitHub com método de build **Dockerfile**.
+2. Em **Environment**, configure:
+   - `ADMIN_PASSWORD=sua-senha-forte` (opcional — caso não defina, o painel `/admin` exibirá um formulário para criar a senha no primeiro acesso).
+   - `DATA_DIR=/data` (já configurado no `Dockerfile`).
+3. Em **Mounts / Volumes**, monte um volume persistente em `/data` para manter servidores, logo/favicon e configurações entre deploys.
+4. A porta padrão do container é `80` e o endpoint de healthcheck é `/api/health`.
 
-## Run Locally
+## Desenvolvimento Local
 
-**Prerequisites:**  Node.js
+```bash
+npm install
+npm run dev
+```
 
-
-1. Install dependencies:
-   `npm install`
-2. Set the `GEMINI_API_KEY` in [.env.local](.env.local) to your Gemini API key
-3. Run the app:
-   `npm run dev`
+- Player: `http://localhost:3000/`
+- Painel Administrativo: `http://localhost:3000/admin`

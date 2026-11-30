@@ -1,228 +1,288 @@
 import React, { useState, useEffect } from 'react';
-import { motion } from 'motion/react';
-import { Server as ServerIcon, User, Lock, Play, AlertCircle, Loader2 } from 'lucide-react';
-import { Server } from '../types';
+import { Link } from 'react-router-dom';
+import {
+  User,
+  Lock,
+  Play,
+  AlertCircle,
+  Loader2,
+  Eye,
+  EyeOff,
+  Server as ServerIcon,
+  Settings,
+} from 'lucide-react';
+import { Server, UserInfo } from '../types';
 import { useAppConfig } from '../hooks/useAppConfig';
 
 interface LoginProps {
-  onLogin: (server: Server, user: string, pass: string) => void;
+  onLogin: (server: Server, user: string, pass: string, userInfo?: UserInfo) => void;
 }
 
 export default function Login({ onLogin }: LoginProps) {
   const config = useAppConfig();
   const [servers, setServers] = useState<Server[]>([]);
-  const [selectedServerId, setSelectedServerId] = useState<string>('');
+  const [serversLoaded, setServersLoaded] = useState(false);
+  const [selectedServerId, setSelectedServerId] = useState<string>('auto');
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
+  const [showPassword, setShowPassword] = useState(false);
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
-  const [testingServers, setTestingServers] = useState(false);
-  const [testingServerName, setTestingServerName] = useState('');
 
   useEffect(() => {
+    let active = true;
     fetch('/api/servers')
-      .then(res => res.json())
-      .then(data => {
-        setServers(data);
-        // Don't auto-select - we'll test all servers
+      .then((res) => (res.ok ? res.json() : []))
+      .then((data) => {
+        if (!active) return;
+        setServers(Array.isArray(data) ? data : []);
+      })
+      .catch(() => {
+        if (!active) return;
+        setServers([]);
+      })
+      .finally(() => {
+        if (active) setServersLoaded(true);
       });
+    return () => {
+      active = false;
+    };
   }, []);
-
-  // Test a single server with credentials
-  const testServer = async (server: Server, user: string, pass: string): Promise<boolean> => {
-    try {
-      const params = new URLSearchParams({
-        targetUrl: `${server.url}/player_api.php`,
-        username: user,
-        password: pass
-      });
-      
-      const res = await fetch(`/api/proxy?${params.toString()}`, {
-        signal: AbortSignal.timeout(10000) // 10 second timeout
-      });
-      
-      if (!res.ok) return false;
-      
-      const data = await res.json();
-      return data.user_info && data.user_info.auth === 1;
-    } catch {
-      return false;
-    }
-  };
-
-  // Auto-detect correct server
-  const autoDetectServer = async (user: string, pass: string): Promise<Server | null> => {
-    if (servers.length === 0) return null;
-    
-    setTestingServers(true);
-    setError('');
-    
-    for (const server of servers) {
-      setTestingServerName(server.name);
-      console.log(`[AutoDetect] Testing server: ${server.name}`);
-      
-      const isValid = await testServer(server, user, pass);
-      
-      if (isValid) {
-        console.log(`[AutoDetect] Found valid server: ${server.name}`);
-        setTestingServers(false);
-        setTestingServerName('');
-        return server;
-      }
-    }
-    
-    setTestingServers(false);
-    setTestingServerName('');
-    return null;
-  };
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError('');
-    
-    if (!username || !password) {
-      setError('Por favor, preencha usuário e senha.');
+
+    const trimmedUser = username.trim();
+    if (!trimmedUser || !password) {
+      setError('Preencha seu usuário e senha para entrar.');
+      return;
+    }
+
+    if (servers.length === 0) {
+      setError('Nenhum servidor configurado. Configure ao menos um servidor no painel administrativo.');
       return;
     }
 
     setLoading(true);
-
     try {
-      // Auto-detect server
-      const validServer = await autoDetectServer(username, password);
-      
-      if (validServer) {
-        onLogin(validServer, username, password);
-      } else {
-        if (servers.length === 0) {
-          setError('Nenhum servidor configurado. Contate o administrador.');
-        } else {
-          setError('Usuário ou senha incorretos, ou servidor indisponível.');
-        }
+      const res = await fetch('/api/xtream/detect', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          username: trimmedUser,
+          password,
+          serverId: selectedServerId !== 'auto' ? Number(selectedServerId) : undefined,
+        }),
+      });
+
+      const data = await res.json();
+      if (!res.ok) {
+        setError(data?.error || 'Usuário ou senha incorretos, ou servidor indisponível.');
+        return;
       }
-    } catch (err) {
-      setError('Erro ao conectar. Tente novamente.');
+
+      onLogin(data.server, trimmedUser, password, data.user_info);
+    } catch {
+      setError('Não foi possível conectar ao servidor. Verifique sua internet e tente novamente.');
     } finally {
       setLoading(false);
     }
   };
 
   return (
-    <div className="min-h-screen min-h-[100dvh] flex items-center justify-center p-4 bg-[radial-gradient(circle_at_50%_30%,#3a1510_0%,transparent_60%)]">
-      <motion.div 
-        initial={{ opacity: 0, scale: 0.9 }}
-        animate={{ opacity: 1, scale: 1 }}
-        className="w-full max-w-md"
-      >
-        <div className="text-center mb-6 md:mb-8">
-          <div className="inline-flex items-center justify-center w-16 h-16 md:w-20 md:h-20 rounded-3xl bg-brand-accent mb-4 shadow-[0_0_30px_rgba(255,78,0,0.3)]">
+    <div className="min-h-screen min-h-[100dvh] bg-brand-bg flex flex-col justify-between p-4 sm:p-6 md:p-10 relative overflow-hidden">
+      {/* Subtle architectural background glow */}
+      <div
+        aria-hidden="true"
+        className="pointer-events-none fixed inset-0 bg-[radial-gradient(ellipse_60%_40%_at_50%_0%,rgba(249,87,21,0.12),transparent_70%)]"
+      />
+
+      {/* Minimal Top Bar */}
+      <header className="relative z-10 w-full max-w-6xl mx-auto flex items-center justify-between gap-4 py-2">
+        <div className="flex items-center gap-3">
+          <div className="w-9 h-9 rounded-xl bg-brand-accent flex items-center justify-center shrink-0">
             {config.logoUrl ? (
-              <img src={config.logoUrl} alt={config.appName} className="w-10 h-10 md:w-12 md:h-12 object-contain" />
+              <img
+                src={config.logoUrl}
+                alt={config.appName}
+                className="w-6 h-6 object-contain"
+              />
             ) : (
-              <Play className="w-8 h-8 md:w-10 md:h-10 text-white fill-current" />
+              <Play className="w-4 h-4 text-white fill-current" />
             )}
           </div>
-          <h1 className="text-3xl md:text-4xl font-bold tracking-tighter">{config.appName}</h1>
-          <p className="text-white/40 mt-2 text-sm md:text-base">Acesse sua lista de canais e filmes</p>
+          <span className="text-base font-bold tracking-tight text-white whitespace-nowrap">
+            {config.appName}
+          </span>
         </div>
 
-        <form id="login-form" onSubmit={handleSubmit} className="glass-panel p-6 md:p-8 space-y-4 md:space-y-6">
-          {error && (
-            <motion.div 
-              id="login-error-message"
-              initial={{ opacity: 0, y: -10 }}
-              animate={{ opacity: 1, y: 0 }}
-              className="bg-red-500/10 border border-red-500/20 text-red-500 p-3 rounded-xl flex items-center gap-2 text-sm"
-            >
-              <AlertCircle className="w-4 h-4 shrink-0" />
-              <span>{error}</span>
-            </motion.div>
-          )}
+        <Link
+          to="/admin"
+          className="text-xs font-medium text-zinc-400 hover:text-zinc-100 transition-colors flex items-center gap-1.5 py-2 px-3 rounded-lg hover:bg-white/[0.04] whitespace-nowrap"
+        >
+          <Settings className="w-3.5 h-3.5" />
+          <span>Painel Admin</span>
+        </Link>
+      </header>
 
-          {/* Auto-detect status */}
-          {testingServers && (
-            <motion.div 
-              initial={{ opacity: 0 }}
-              animate={{ opacity: 1 }}
-              className="bg-brand-accent/10 border border-brand-accent/20 text-brand-accent p-3 rounded-xl flex items-center gap-3 text-sm"
-            >
-              <Loader2 className="w-4 h-4 shrink-0 animate-spin" />
-              <span>Testando servidor: <strong>{testingServerName}</strong></span>
-            </motion.div>
-          )}
-
-          <div className="space-y-4">
-            <div>
-              <label className="block text-xs font-semibold text-white/40 uppercase tracking-wider mb-2 ml-1">Usuário</label>
-              <div className="relative">
-                <User className="absolute left-4 top-1/2 -translate-y-1/2 w-5 h-5 text-white/20" />
-                <input 
-                  id="username-input"
-                  type="text" 
-                  value={username}
-                  onChange={(e) => setUsername(e.target.value)}
-                  placeholder="Seu usuário"
-                  className="input-field pl-12"
-                  required
-                  autoComplete="username"
-                  disabled={loading || testingServers}
-                />
-              </div>
-            </div>
-
-            <div>
-              <label className="block text-xs font-semibold text-white/40 uppercase tracking-wider mb-2 ml-1">Senha</label>
-              <div className="relative">
-                <Lock className="absolute left-4 top-1/2 -translate-y-1/2 w-5 h-5 text-white/20" />
-                <input 
-                  id="password-input"
-                  type="password" 
-                  value={password}
-                  onChange={(e) => setPassword(e.target.value)}
-                  placeholder="Sua senha"
-                  className="input-field pl-12"
-                  required
-                  autoComplete="current-password"
-                  disabled={loading || testingServers}
-                />
-              </div>
-            </div>
+      {/* Main Centered Split / Form */}
+      <main className="relative z-10 flex-1 flex items-center justify-center py-8">
+        <div className="w-full max-w-md">
+          <div className="mb-8">
+            <h1 className="text-3xl md:text-4xl font-bold tracking-tight text-white [text-wrap:balance]">
+              Acesse sua programação
+            </h1>
+            <p className="text-sm md:text-base text-zinc-400 mt-2">
+              Entre com suas credenciais Xtream para assistir canais ao vivo, filmes e séries.
+            </p>
           </div>
 
-          <button 
-            id="login-submit-button"
-            type="submit" 
-            disabled={loading || testingServers}
-            className="btn-primary w-full flex items-center justify-center gap-2"
+          <form
+            id="login-form"
+            onSubmit={handleSubmit}
+            className="surface-panel p-6 md:p-8 space-y-5"
           >
-            {loading || testingServers ? (
-              <>
-                <Loader2 className="w-5 h-5 animate-spin" />
-                {testingServers ? 'Detectando servidor...' : 'Entrando...'}
-              </>
-            ) : (
-              <>Entrar Agora</>
+            {error && (
+              <div
+                id="login-error-message"
+                role="alert"
+                className="bg-red-500/10 border border-red-500/25 text-red-300 p-3.5 rounded-xl flex items-start gap-2.5 text-sm"
+              >
+                <AlertCircle className="w-4 h-4 shrink-0 mt-0.5 text-red-400" />
+                <span>{error}</span>
+              </div>
             )}
-          </button>
 
-          {/* Info about auto-detection */}
-          {servers.length > 0 && (
-            <p className="text-center text-white/30 text-xs">
-              O servidor será detectado automaticamente
-            </p>
-          )}
-        </form>
+            {serversLoaded && servers.length === 0 && (
+              <div className="bg-amber-500/10 border border-amber-500/25 text-amber-200 p-3.5 rounded-xl text-sm space-y-2">
+                <p className="font-medium">Nenhum servidor cadastrado ainda.</p>
+                <p className="text-xs text-amber-200/80">
+                  Acesse o painel administrativo para adicionar seu servidor Xtream Codes.
+                </p>
+                <Link
+                  to="/admin"
+                  className="inline-flex items-center gap-1.5 text-xs font-semibold text-amber-300 hover:text-white underline underline-offset-4"
+                >
+                  Configurar agora no /admin
+                </Link>
+              </div>
+            )}
 
-        <p className="text-center mt-6 text-white/20 text-xs md:text-sm">
-          Acesso restrito para assinantes autorizados.
-        </p>
+            <div className="space-y-4">
+              <div>
+                <label
+                  htmlFor="username-input"
+                  className="block text-xs font-medium text-zinc-400 mb-2"
+                >
+                  Usuário
+                </label>
+                <div className="relative">
+                  <User className="absolute left-3.5 top-1/2 -translate-y-1/2 w-4 h-4 text-zinc-500 pointer-events-none" />
+                  <input
+                    id="username-input"
+                    type="text"
+                    value={username}
+                    onChange={(e) => setUsername(e.target.value)}
+                    placeholder="Seu usuário"
+                    className="input-field pl-10"
+                    required
+                    autoComplete="username"
+                    disabled={loading}
+                  />
+                </div>
+              </div>
 
-        <footer className="text-center mt-4 text-white/30 text-xs">
-          <a href="https://to-ligado.com" target="_blank" rel="noopener noreferrer" className="hover:text-brand-accent transition-colors">
-            Desenvolvido por To-Ligado.com
-          </a>
-        </footer>
-      </motion.div>
+              <div>
+                <label
+                  htmlFor="password-input"
+                  className="block text-xs font-medium text-zinc-400 mb-2"
+                >
+                  Senha
+                </label>
+                <div className="relative">
+                  <Lock className="absolute left-3.5 top-1/2 -translate-y-1/2 w-4 h-4 text-zinc-500 pointer-events-none" />
+                  <input
+                    id="password-input"
+                    type={showPassword ? 'text' : 'password'}
+                    value={password}
+                    onChange={(e) => setPassword(e.target.value)}
+                    placeholder="Sua senha"
+                    className="input-field pl-10 pr-11"
+                    required
+                    autoComplete="current-password"
+                    disabled={loading}
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowPassword((v) => !v)}
+                    aria-label={showPassword ? 'Ocultar senha' : 'Mostrar senha'}
+                    className="absolute right-2 top-1/2 -translate-y-1/2 min-h-[36px] min-w-[36px] flex items-center justify-center text-zinc-400 hover:text-zinc-200 rounded-lg cursor-pointer"
+                  >
+                    {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                  </button>
+                </div>
+              </div>
+
+              {servers.length > 1 && (
+                <div>
+                  <label
+                    htmlFor="server-select"
+                    className="block text-xs font-medium text-zinc-400 mb-2"
+                  >
+                    Servidor
+                  </label>
+                  <div className="relative">
+                    <ServerIcon className="absolute left-3.5 top-1/2 -translate-y-1/2 w-4 h-4 text-zinc-500 pointer-events-none" />
+                    <select
+                      id="server-select"
+                      value={selectedServerId}
+                      onChange={(e) => setSelectedServerId(e.target.value)}
+                      disabled={loading}
+                      className="input-field pl-10 appearance-none cursor-pointer"
+                    >
+                      <option value="auto" className="bg-brand-elevated">
+                        Detectar automaticamente ({servers.length} servidores)
+                      </option>
+                      {servers.map((srv) => (
+                        <option key={srv.id} value={String(srv.id)} className="bg-brand-elevated">
+                          {srv.name}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                </div>
+              )}
+            </div>
+
+            <button
+              id="login-submit-button"
+              type="submit"
+              disabled={loading || (serversLoaded && servers.length === 0)}
+              className="btn-primary w-full min-h-[48px] flex items-center justify-center gap-2 text-sm md:text-base"
+            >
+              {loading ? (
+                <>
+                  <Loader2 className="w-4 h-4 animate-spin" />
+                  <span>Autenticando...</span>
+                </>
+              ) : (
+                <span>Entrar</span>
+              )}
+            </button>
+
+            {servers.length === 1 && (
+              <p className="text-center text-xs text-zinc-500">
+                Conectando ao servidor <span className="text-zinc-300">{servers[0].name}</span>
+              </p>
+            )}
+          </form>
+        </div>
+      </main>
+
+      <footer className="relative z-10 text-center py-2 text-xs text-zinc-500">
+        Acesso restrito para assinantes autorizados · {config.appName}
+      </footer>
     </div>
   );
 }

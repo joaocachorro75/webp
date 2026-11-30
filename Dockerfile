@@ -1,38 +1,38 @@
-# WebPlayer Xtream API - Dockerfile
+# WebPlayer Xtream API - Dockerfile (EasyPanel Ready)
 FROM node:20-alpine
 
-# Instalar dependências necessárias
-RUN apk add --no-cache python3 make g++ sqlite sqlite-dev
+# Dependencias de sistema para build de modulos nativos e healthcheck
+RUN apk add --no-cache python3 make g++ sqlite sqlite-dev wget
 
 WORKDIR /app
 
-# Copiar package.json
+# Copiar manifestos de pacotes (funciona com ou sem package-lock.json no GitHub)
 COPY package*.json ./
-COPY package-lock.json ./
 
-# Instalar dependências (incluindo devDependencies para tsx)
-RUN npm ci
+# Instalar dependencias de forma resiliente
+RUN if [ -f package-lock.json ]; then npm ci --no-audit --no-fund; else npm install --no-audit --no-fund; fi
 
-# Copiar código fonte
+# Copiar codigo fonte
 COPY . .
 
-# Build do frontend
+# Build de producao do frontend
 RUN npm run build
 
-# Criar diretório de dados persistente
-RUN mkdir -p /data
-
-# Volume para dados persistentes (servidores e sessões)
+# Diretorio persistente para configuracoes, servidores e uploads
+RUN mkdir -p /data/uploads
 VOLUME /data
 
-# Porta 80 (padrão EasyPanel)
+# Porta 80 (padrao EasyPanel)
 EXPOSE 80
 
-# Variáveis de ambiente
+# Variaveis de ambiente (defina ADMIN_PASSWORD no painel do EasyPanel)
 ENV NODE_ENV=production
 ENV PORT=80
-ENV ADMIN_PASSWORD=admin
 ENV DATA_DIR=/data
 
-# Iniciar servidor com tsx
-CMD ["npx", "tsx", "server.ts"]
+# Healthcheck para monitoramento no EasyPanel / Docker
+HEALTHCHECK --interval=30s --timeout=5s --start-period=15s --retries=3 \
+  CMD wget -qO- http://127.0.0.1:${PORT}/api/health || exit 1
+
+# Iniciar servidor em producao
+CMD ["npm", "run", "start"]

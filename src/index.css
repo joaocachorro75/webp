@@ -1,93 +1,87 @@
-@import url('https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap');
+@import url('https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap');
 @import "tailwindcss";
 
 @theme {
-  --font-sans: "Inter", ui-sans-serif, system-ui, sans-serif;
+  --font-sans: "Plus Jakarta Sans", ui-sans-serif, system-ui, -apple-system, sans-serif;
   --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
-  
-  --color-brand-bg: #0a0502;
-  --color-brand-accent: #ff4e00;
-  --color-brand-glass: rgba(255, 80, 20, 0.1);
-  --color-brand-border: rgba(255, 255, 255, 0.1);
+
+  --color-brand-bg: #0B0C10;
+  --color-brand-surface: #12141A;
+  --color-brand-elevated: #181B23;
+  --color-brand-accent: #F95715;
+  --color-brand-accent-hover: #FF6B2B;
+  --color-brand-border: rgba(255, 255, 255, 0.08);
 }
 
 @layer base {
   html {
+    color-scheme: dark;
     -webkit-tap-highlight-color: transparent;
     -webkit-touch-callout: none;
   }
-  
+
   body {
-    @apply bg-brand-bg text-white font-sans antialiased;
+    @apply bg-brand-bg text-zinc-100 font-sans antialiased selection:bg-brand-accent/30 selection:text-white;
     overscroll-behavior: none;
-    touch-action: manipulation;
+    letter-spacing: 0.005em;
   }
-  
+
   * {
     -webkit-overflow-scrolling: touch;
   }
+
+  button,
+  a,
+  input,
+  select {
+    @apply focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand-accent;
+  }
 }
 
-.glass-panel {
-  @apply bg-white/5 backdrop-blur-xl border border-white/10 rounded-2xl;
+.surface-panel {
+  @apply bg-brand-surface border border-white/[0.08] rounded-2xl;
 }
 
 .input-field {
-  @apply w-full bg-white/5 border border-white/10 rounded-xl px-4 py-3 focus:outline-none focus:border-brand-accent/50 transition-colors text-base;
+  @apply w-full bg-brand-elevated border border-white/[0.09] rounded-xl px-4 py-3 text-sm md:text-base text-zinc-100 placeholder:text-zinc-500 focus:outline-none focus:border-brand-accent/70 transition-colors;
 }
 
 .btn-primary {
-  @apply bg-brand-accent hover:bg-brand-accent/90 text-white font-semibold py-3 px-6 rounded-xl transition-all active:scale-95 disabled:opacity-50 disabled:pointer-events-none;
+  @apply bg-brand-accent hover:bg-brand-accent-hover text-white font-semibold py-2.5 px-5 rounded-xl transition-colors active:scale-[0.98] disabled:opacity-50 disabled:pointer-events-none whitespace-nowrap shrink-0 cursor-pointer;
 }
 
 .btn-secondary {
-  @apply bg-white/10 hover:bg-white/20 text-white font-semibold py-3 px-6 rounded-xl transition-all active:scale-95;
+  @apply bg-brand-elevated hover:bg-white/[0.1] border border-white/[0.08] text-zinc-100 font-medium py-2.5 px-5 rounded-xl transition-colors active:scale-[0.98] disabled:opacity-50 disabled:pointer-events-none whitespace-nowrap shrink-0 cursor-pointer;
 }
 
-/* Custom scrollbar - hide on mobile */
+/* Custom scrollbar - subtle on desktop, hidden on mobile */
 ::-webkit-scrollbar {
   width: 6px;
+  height: 6px;
 }
 
 ::-webkit-scrollbar-track {
-  @apply bg-transparent;
+  background: transparent;
 }
 
 ::-webkit-scrollbar-thumb {
-  @apply bg-white/10 rounded-full hover:bg-white/20;
+  background: rgba(255, 255, 255, 0.12);
+  border-radius: 9999px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(255, 255, 255, 0.22);
 }
 
 @media (max-width: 768px) {
   ::-webkit-scrollbar {
     display: none;
   }
-  
   * {
     scrollbar-width: none;
   }
 }
 
-/* Safe area for notch devices */
-.safe-area-top {
-  padding-top: env(safe-area-inset-top, 0);
-}
-
-.safe-area-bottom {
-  padding-bottom: env(safe-area-inset-bottom, 0);
-}
-
-/* Mobile touch feedback */
-.touch-feedback {
-  @apply transition-transform active:scale-95;
-}
-
-/* Full height on mobile */
-.h-screen-mobile {
-  height: 100vh;
-  height: 100dvh;
-}
-
-/* Hide scrollbar but keep scroll */
 .scrollbar-hide {
   -ms-overflow-style: none;
   scrollbar-width: none;
@@ -97,7 +91,20 @@
   display: none;
 }
 
-/* Bottom navigation safe area */
+.safe-area-top {
+  padding-top: env(safe-area-inset-top, 0px);
+}
+
 .pb-safe {
-  padding-bottom: max(1rem, env(safe-area-inset-bottom, 1rem));
+  padding-bottom: max(0.5rem, env(safe-area-inset-bottom, 0.5rem));
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
 }
