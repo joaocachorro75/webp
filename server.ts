@@ -12,6 +12,26 @@ import axios, { AxiosRequestConfig, AxiosResponse } from "axios";
 import https from "https";
 import http from "http";
 import multer from "multer";
+import {
+  SigmaApiError,
+  isSigmaConfigured,
+  getSigmaBaseUrl,
+  getSigmaRateLimit,
+  getSigmaMe,
+  listAllSigmaServers,
+  listAllSigmaPackages,
+  listSigmaCustomers,
+  findSigmaCustomerByUsername,
+  createSigmaCustomer,
+  renewSigmaCustomer,
+  addSigmaCourtesyDays,
+  changeSigmaCustomerPackage,
+  changeSigmaCustomerConnections,
+  resyncSigmaCustomer,
+  deleteSigmaCustomer,
+  getSigmaCustomersCount,
+  getSigmaExpiringCustomers,
+} from "./server/sigmaClient.ts";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = dirname(__filename);
@@ -32,9 +52,12 @@ const STREAM_USER_AGENT =
 // ============ PERSISTENT DATA STORAGE ============
 const DATA_DIR = path.resolve(process.env.DATA_DIR || path.join(__dirname, "data"));
 const SERVERS_FILE = path.join(DATA_DIR, "servers.json");
+const SEEDED_SERVERS_FILE = path.join(DATA_DIR, "seeded-servers.json");
 const SESSIONS_FILE = path.join(DATA_DIR, "sessions.json");
 const CONFIG_FILE = path.join(DATA_DIR, "config.json");
 const ADMIN_AUTH_FILE = path.join(DATA_DIR, "admin-auth.json");
+const SIGMA_SETTINGS_FILE = path.join(DATA_DIR, "sigma-settings.json");
+const TRIAL_CLAIMS_FILE = path.join(DATA_DIR, "trial-claims.json");
 const UPLOADS_DIR = path.join(DATA_DIR, "uploads");
 
 if (!fs.existsSync(DATA_DIR)) {
@@ -436,17 +459,87 @@ const DEFAULT_SERVERS: ServerRecord[] = [
   { id: 4, name: "Mega GoFlix (Alternativa)", url: "http://radiodiamomd.com:80" },
   { id: 5, name: "BRSHELBY (Principal)", url: "http://shelby.bxplayer.site" },
   { id: 6, name: "Mega ZoFlix (Principal)", url: "http://mzeroum.online" },
-  { id: 7, name: "Mega ZoFlix (Alternativa)", url: "http://z1sv.site:80" },
+  { id: 7, name: "Mega ZoFlix (Alternativa) / PRIME ZEROUM", url: "http://z1sv.site:80" },
+  { id: 8, name: "PRIMELUX", url: "http://primelux.online:80" },
+  { id: 9, name: "PRIMEMAX", url: "http://max.primelux.ink" },
+  { id: 10, name: "PRIMEULTRA", url: "http://ultra.primelux.ink" },
+  { id: 11, name: "PRIMELUX CORE", url: "http://core.primelux.lat" },
+  { id: 12, name: "PRIMEONE", url: "http://one.primelux.ink:8880" },
+  { id: 13, name: "PRIMEBLACK", url: "http://black.primelux.lat" },
+  { id: 14, name: "PRIME ZX", url: "http://zmx.nvxx.online:80" },
+  { id: 15, name: "OBIX", url: "http://obix.blog:80" },
 ];
+
+function normalizeServerKey(url: string): string {
+  return url.trim().replace(/\/+$/, "").toLowerCase();
+}
+
+function loadSeededServerKeys(existing: ServerRecord[]): Set<string> {
+  try {
+    if (fs.existsSync(SEEDED_SERVERS_FILE)) {
+      const parsed = JSON.parse(fs.readFileSync(SEEDED_SERVERS_FILE, "utf-8"));
+      if (Array.isArray(parsed)) {
+        return new Set(parsed.filter((v): v is string => typeof v === "string"));
+      }
+    }
+  } catch (err) {
+    console.error("[Storage] Error loading seeded server keys:", err);
+  }
+  return new Set(existing.map((s) => normalizeServerKey(s.url)));
+}
 
 function loadServers(): ServerRecord[] {
   try {
     if (fs.existsSync(SERVERS_FILE)) {
       const parsed = JSON.parse(fs.readFileSync(SERVERS_FILE, "utf-8"));
-      if (Array.isArray(parsed)) return parsed;
+      if (Array.isArray(parsed)) {
+        const list: ServerRecord[] = parsed;
+        const seededKeys = loadSeededServerKeys(list);
+        const existingKeys = new Set(list.map((s) => normalizeServerKey(s.url)));
+        let nextId = list.length > 0 ? Math.max(...list.map((s) => Number(s.id) || 0)) + 1 : 1;
+        let changed = false;
+        let seededChanged = !fs.existsSync(SEEDED_SERVERS_FILE);
+
+        // Update existing z1sv.site label once if still using the previous default name
+        const z1Entry = list.find(
+          (s) =>
+            normalizeServerKey(s.url) === "http://z1sv.site:80" &&
+            s.name === "Mega ZoFlix (Alternativa)"
+        );
+        if (z1Entry) {
+          z1Entry.name = "Mega ZoFlix (Alternativa) / PRIME ZEROUM";
+          changed = true;
+        }
+
+        for (const def of DEFAULT_SERVERS) {
+          const key = normalizeServerKey(def.url);
+          if (!seededKeys.has(key)) {
+            seededKeys.add(key);
+            seededChanged = true;
+            if (!existingKeys.has(key)) {
+              list.push({ id: nextId++, name: def.name, url: def.url });
+              existingKeys.add(key);
+              changed = true;
+            }
+          }
+        }
+
+        if (changed) {
+          writeJsonAtomic(SERVERS_FILE, list);
+          console.log(`[Storage] Synced new default servers (total: ${list.length})`);
+        }
+        if (seededChanged) {
+          writeJsonAtomic(SEEDED_SERVERS_FILE, Array.from(seededKeys));
+        }
+        return list;
+      }
     } else {
       const seeded = DEFAULT_SERVERS.map((s) => ({ ...s }));
       writeJsonAtomic(SERVERS_FILE, seeded);
+      writeJsonAtomic(
+        SEEDED_SERVERS_FILE,
+        seeded.map((s) => normalizeServerKey(s.url))
+      );
       console.log(`[Storage] Seeded ${seeded.length} default servers`);
       return seeded;
     }
@@ -514,10 +607,90 @@ function saveConfig(cfg: AppConfig) {
   }
 }
 
+interface SigmaSettings {
+  publicTrialEnabled: boolean;
+  trialServerId: string | null;
+  trialPackageId: string | null;
+  trialHours: number | null;
+  trialCooldownHours: number;
+  showRenewLinkInPlayer: boolean;
+}
+
+const DEFAULT_SIGMA_SETTINGS: SigmaSettings = {
+  publicTrialEnabled: false,
+  trialServerId: null,
+  trialPackageId: null,
+  trialHours: null,
+  trialCooldownHours: 24,
+  showRenewLinkInPlayer: true,
+};
+
+function loadSigmaSettings(): SigmaSettings {
+  try {
+    if (fs.existsSync(SIGMA_SETTINGS_FILE)) {
+      const parsed = JSON.parse(fs.readFileSync(SIGMA_SETTINGS_FILE, "utf-8"));
+      if (parsed && typeof parsed === "object") {
+        return {
+          publicTrialEnabled: Boolean(parsed.publicTrialEnabled),
+          trialServerId: typeof parsed.trialServerId === "string" ? parsed.trialServerId : null,
+          trialPackageId: typeof parsed.trialPackageId === "string" ? parsed.trialPackageId : null,
+          trialHours:
+            typeof parsed.trialHours === "number" && parsed.trialHours > 0
+              ? parsed.trialHours
+              : null,
+          trialCooldownHours:
+            typeof parsed.trialCooldownHours === "number" && parsed.trialCooldownHours >= 1
+              ? Math.min(720, Math.floor(parsed.trialCooldownHours))
+              : 24,
+          showRenewLinkInPlayer:
+            typeof parsed.showRenewLinkInPlayer === "boolean"
+              ? parsed.showRenewLinkInPlayer
+              : true,
+        };
+      }
+    }
+  } catch (err) {
+    console.error("[Storage] Error loading sigma settings:", err);
+  }
+  return { ...DEFAULT_SIGMA_SETTINGS };
+}
+
+function saveSigmaSettings(settings: SigmaSettings) {
+  try {
+    writeJsonAtomic(SIGMA_SETTINGS_FILE, settings);
+  } catch (err) {
+    console.error("[Storage] Error saving sigma settings:", err);
+  }
+}
+
+function loadTrialClaims(): Map<string, number> {
+  try {
+    if (fs.existsSync(TRIAL_CLAIMS_FILE)) {
+      const parsed = JSON.parse(fs.readFileSync(TRIAL_CLAIMS_FILE, "utf-8"));
+      if (Array.isArray(parsed)) return new Map(parsed);
+    }
+  } catch (err) {
+    console.error("[Storage] Error loading trial claims:", err);
+  }
+  return new Map();
+}
+
+function saveTrialClaims(map: Map<string, number>) {
+  try {
+    const cutoff = Date.now() - 30 * 24 * 60 * 60 * 1000;
+    const pruned = Array.from(map.entries()).filter(([, ts]) => ts > cutoff);
+    writeJsonAtomic(TRIAL_CLAIMS_FILE, pruned);
+  } catch (err) {
+    console.error("[Storage] Error saving trial claims:", err);
+  }
+}
+
 // ============ INITIALIZE STATE ============
 let servers = loadServers();
 const sessions = loadSessions();
 let appConfig = loadConfig();
+let sigmaSettings = loadSigmaSettings();
+const trialClaims = loadTrialClaims();
 let nextServerId = servers.length > 0 ? Math.max(...servers.map((s) => s.id)) + 1 : 1;
 
 const SESSION_TIMEOUT_MS = 5 * 60 * 1000;
@@ -708,10 +881,18 @@ async function startServer() {
 
   // ============ APP CONFIG ROUTES ============
   app.get("/api/config", (_req, res) => {
+    const sigmaReady = isSigmaConfigured();
     res.json({
       appName: appConfig.appName,
       logoUrl: appConfig.logoUrl,
       faviconUrl: appConfig.faviconUrl,
+      publicTrialEnabled: Boolean(
+        sigmaReady &&
+          sigmaSettings.publicTrialEnabled &&
+          sigmaSettings.trialServerId &&
+          sigmaSettings.trialPackageId
+      ),
+      showRenewLinkInPlayer: Boolean(sigmaReady && sigmaSettings.showRenewLinkInPlayer),
     });
   });
 
@@ -1232,6 +1413,428 @@ async function startServer() {
         const status = error.message?.includes("não permitido") ? 403 : 502;
         res.status(status).send("Erro ao carregar stream");
       }
+    }
+  });
+
+  // ============ SIGMA RESELLER API ROUTES ============
+  const sendSigmaError = (res: express.Response, err: unknown) => {
+    if (err instanceof SigmaApiError) {
+      if (err.retryAfter) {
+        res.setHeader("Retry-After", String(err.retryAfter));
+      }
+      return res.status(err.status).json({
+        error: err.message,
+        code: err.code,
+        retryAfter: err.retryAfter,
+        validationErrors: err.validationErrors,
+      });
+    }
+    const message = err instanceof Error ? err.message : "Erro ao comunicar com a API Sigma.";
+    return res.status(502).json({ error: message });
+  };
+
+  // Public self-service trial creation (anti-abuse IP cooldown + instant Xtream server match)
+  app.post("/api/trial/request", async (req, res) => {
+    if (
+      !isSigmaConfigured() ||
+      !sigmaSettings.publicTrialEnabled ||
+      !sigmaSettings.trialServerId ||
+      !sigmaSettings.trialPackageId
+    ) {
+      return res.status(403).json({
+        error: "O gerador de teste grátis não está habilitado no momento.",
+      });
+    }
+
+    const ip = getClientIp(req);
+    const cooldownMs = sigmaSettings.trialCooldownHours * 60 * 60 * 1000;
+    const lastClaimAt = trialClaims.get(ip) || 0;
+    const now = Date.now();
+    if (now - lastClaimAt < cooldownMs) {
+      const remainingMinutes = Math.max(1, Math.ceil((cooldownMs - (now - lastClaimAt)) / 60_000));
+      const remainingHours = Math.ceil(remainingMinutes / 60);
+      return res.status(429).json({
+        error:
+          remainingMinutes >= 60
+            ? `Você já gerou um teste recentemente. Tente novamente em cerca de ${remainingHours}h.`
+            : `Você já gerou um teste recentemente. Tente novamente em ${remainingMinutes} minutos.`,
+      });
+    }
+
+    const name = typeof req.body?.name === "string" ? req.body.name.trim().slice(0, 80) : "";
+    const whatsapp =
+      typeof req.body?.whatsapp === "string"
+        ? req.body.whatsapp.replace(/[^\d+\s()-]/g, "").trim().slice(0, 30)
+        : "";
+
+    try {
+      const customer = await createSigmaCustomer({
+        server_id: sigmaSettings.trialServerId,
+        package_id: sigmaSettings.trialPackageId,
+        trial_hours: sigmaSettings.trialHours,
+        name: name || null,
+        whatsapp: whatsapp || null,
+        note: "Teste automático via WebTV",
+      });
+
+      trialClaims.set(ip, now);
+      saveTrialClaims(trialClaims);
+
+      // Try matching the generated credentials against configured Xtream servers for 1-click login
+      let matchedServer: { id: number; name: string } | null = null;
+      let userInfo: any = null;
+
+      if (customer.username && customer.password && servers.length > 0) {
+        const checks = await Promise.allSettled(
+          servers.map(async (srv) => {
+            const { response } = await axiosWithSafeRedirects(`${srv.url}/player_api.php`, {
+              method: "get",
+              params: { username: customer.username, password: customer.password },
+              timeout: 7000,
+              headers: { "User-Agent": STREAM_USER_AGENT },
+            });
+            const data = response.data;
+            if (response.status === 200 && data?.user_info && Number(data.user_info.auth) === 1) {
+              return { server: { id: srv.id, name: srv.name }, user_info: data.user_info };
+            }
+            throw new Error("Not on this server");
+          })
+        );
+        const match = checks.find((c) => c.status === "fulfilled") as
+          | PromiseFulfilledResult<{ server: { id: number; name: string }; user_info: any }>
+          | undefined;
+        if (match) {
+          matchedServer = match.value.server;
+          userInfo = match.value.user_info;
+        }
+      }
+
+      const safeRenewUrl =
+        customer.renew_url && /^https?:\/\//i.test(customer.renew_url) ? customer.renew_url : null;
+
+      return res.status(201).json({
+        username: customer.username,
+        password: customer.password,
+        expires_at: customer.expires_at,
+        package: customer.package,
+        renew_url: safeRenewUrl,
+        server: matchedServer,
+        user_info: userInfo,
+      });
+    } catch (err) {
+      return sendSigmaError(res, err);
+    }
+  });
+
+  // Subscriber-authenticated account & renewal URL lookup for Player
+  app.post("/api/player/account-status", async (req, res) => {
+    if (!isSigmaConfigured() || !sigmaSettings.showRenewLinkInPlayer) {
+      return res.json({ available: false });
+    }
+
+    const serverId = Number(req.body?.serverId);
+    const username = typeof req.body?.username === "string" ? req.body.username.trim() : "";
+    const password = typeof req.body?.password === "string" ? req.body.password : "";
+    const srv = servers.find((s) => s.id === serverId);
+
+    if (!srv || !username || !password) {
+      return res.status(400).json({ available: false });
+    }
+
+    // Verify caller owns this Xtream account before querying Sigma
+    try {
+      const { response } = await axiosWithSafeRedirects(`${srv.url}/player_api.php`, {
+        method: "get",
+        params: { username, password },
+        timeout: 8000,
+        headers: { "User-Agent": STREAM_USER_AGENT },
+      });
+      if (response.status !== 200 || Number(response.data?.user_info?.auth) !== 1) {
+        return res.status(401).json({ available: false });
+      }
+    } catch {
+      return res.json({ available: false });
+    }
+
+    try {
+      const customer = await findSigmaCustomerByUsername(username);
+      const safeRenewUrl =
+        customer.renew_url && /^https?:\/\//i.test(customer.renew_url) ? customer.renew_url : null;
+      return res.json({
+        available: true,
+        status: customer.status,
+        is_trial: customer.is_trial,
+        expires_at: customer.expires_at,
+        package: customer.package,
+        connections: customer.connections,
+        renew_url: safeRenewUrl,
+      });
+    } catch {
+      return res.json({ available: false });
+    }
+  });
+
+  // Admin: Sigma overview (me, counts, settings, rate limit)
+  app.get("/api/admin/sigma/overview", adminAuth, async (_req, res) => {
+    if (!isSigmaConfigured()) {
+      return res.json({
+        configured: false,
+        baseUrl: getSigmaBaseUrl(),
+        settings: sigmaSettings,
+        rateLimit: getSigmaRateLimit(),
+      });
+    }
+
+    const [meRes, countRes, expiringRes] = await Promise.allSettled([
+      getSigmaMe(),
+      getSigmaCustomersCount(),
+      getSigmaExpiringCustomers(),
+    ]);
+
+    const me = meRes.status === "fulfilled" ? meRes.value : null;
+    const meError =
+      meRes.status === "rejected"
+        ? meRes.reason instanceof Error
+          ? meRes.reason.message
+          : "Erro ao consultar /me"
+        : null;
+
+    const customersCount = countRes.status === "fulfilled" ? countRes.value : null;
+    const expiringCount =
+      expiringRes.status === "fulfilled"
+        ? expiringRes.value.pagination?.total ?? expiringRes.value.data?.length ?? 0
+        : null;
+
+    return res.json({
+      configured: true,
+      baseUrl: getSigmaBaseUrl(),
+      settings: sigmaSettings,
+      me,
+      meError,
+      customersCount,
+      expiringCount,
+      rateLimit: getSigmaRateLimit(),
+    });
+  });
+
+  // Admin: Update Sigma trial/player settings
+  app.put("/api/admin/sigma/settings", adminAuth, (req, res) => {
+    const body = req.body || {};
+    const next: SigmaSettings = {
+      publicTrialEnabled: Boolean(body.publicTrialEnabled),
+      trialServerId:
+        typeof body.trialServerId === "string" && body.trialServerId.trim()
+          ? body.trialServerId.trim()
+          : null,
+      trialPackageId:
+        typeof body.trialPackageId === "string" && body.trialPackageId.trim()
+          ? body.trialPackageId.trim()
+          : null,
+      trialHours:
+        body.trialHours !== null && body.trialHours !== "" && Number(body.trialHours) > 0
+          ? Number(body.trialHours)
+          : null,
+      trialCooldownHours:
+        Number(body.trialCooldownHours) >= 1
+          ? Math.min(720, Math.floor(Number(body.trialCooldownHours)))
+          : 24,
+      showRenewLinkInPlayer:
+        typeof body.showRenewLinkInPlayer === "boolean"
+          ? body.showRenewLinkInPlayer
+          : sigmaSettings.showRenewLinkInPlayer,
+    };
+
+    if (next.publicTrialEnabled && (!next.trialServerId || !next.trialPackageId)) {
+      return res.status(400).json({
+        error: "Selecione um servidor e um pacote de teste antes de ativar o teste público.",
+      });
+    }
+
+    sigmaSettings = next;
+    saveSigmaSettings(sigmaSettings);
+    return res.json({ settings: sigmaSettings });
+  });
+
+  // Admin: Fetch Sigma servers & packages catalog
+  app.get("/api/admin/sigma/catalog", adminAuth, async (_req, res) => {
+    try {
+      const [sigmaServers, sigmaPackages] = await Promise.all([
+        listAllSigmaServers(),
+        listAllSigmaPackages(),
+      ]);
+      return res.json({
+        servers: sigmaServers,
+        packages: sigmaPackages,
+        rateLimit: getSigmaRateLimit(),
+      });
+    } catch (err) {
+      return sendSigmaError(res, err);
+    }
+  });
+
+  // Admin: Paginated customers list with filters
+  app.get("/api/admin/sigma/customers", adminAuth, async (req, res) => {
+    try {
+      const page = Math.max(1, Number(req.query.page) || 1);
+      const per_page = Math.min(100, Math.max(5, Number(req.query.per_page) || 20));
+      const username = typeof req.query.username === "string" ? req.query.username.trim() : "";
+      const status = typeof req.query.status === "string" ? req.query.status.trim() : "";
+      const is_trial = typeof req.query.is_trial === "string" ? req.query.is_trial.trim() : "";
+
+      const result = await listSigmaCustomers({
+        page,
+        per_page,
+        username: username.length >= 3 ? username : undefined,
+        status: ["ACTIVE", "INACTIVE", "EXPIRED"].includes(status) ? status : undefined,
+        is_trial: ["YES", "NO"].includes(is_trial) ? is_trial : undefined,
+      });
+
+      return res.json({
+        data: result.data || [],
+        meta: result.meta || {
+          current_page: page,
+          per_page,
+          total: result.data?.length || 0,
+          last_page: 1,
+          from: null,
+          to: null,
+        },
+        rateLimit: getSigmaRateLimit(),
+      });
+    } catch (err) {
+      return sendSigmaError(res, err);
+    }
+  });
+
+  // Admin: Expiring customers report
+  app.get("/api/admin/sigma/expiring", adminAuth, async (_req, res) => {
+    try {
+      const result = await getSigmaExpiringCustomers();
+      return res.json({
+        data: result.data || [],
+        pagination: result.pagination || null,
+        rateLimit: getSigmaRateLimit(),
+      });
+    } catch (err) {
+      return sendSigmaError(res, err);
+    }
+  });
+
+  // Admin: Create customer (trial or paid)
+  app.post("/api/admin/sigma/customers", adminAuth, async (req, res) => {
+    const server_id = typeof req.body?.server_id === "string" ? req.body.server_id.trim() : "";
+    const package_id = typeof req.body?.package_id === "string" ? req.body.package_id.trim() : "";
+
+    if (!server_id || !package_id) {
+      return res.status(400).json({ error: "Servidor e pacote são obrigatórios." });
+    }
+
+    try {
+      const customer = await createSigmaCustomer({
+        server_id,
+        package_id,
+        username: typeof req.body?.username === "string" ? req.body.username : undefined,
+        password: typeof req.body?.password === "string" ? req.body.password : undefined,
+        trial_hours:
+          req.body?.trial_hours !== undefined &&
+          req.body?.trial_hours !== "" &&
+          Number(req.body.trial_hours) > 0
+            ? Number(req.body.trial_hours)
+            : undefined,
+        connections:
+          req.body?.connections !== undefined && Number(req.body.connections) >= 1
+            ? Number(req.body.connections)
+            : undefined,
+        name: typeof req.body?.name === "string" ? req.body.name : undefined,
+        email: typeof req.body?.email === "string" ? req.body.email : undefined,
+        whatsapp: typeof req.body?.whatsapp === "string" ? req.body.whatsapp : undefined,
+        note: typeof req.body?.note === "string" ? req.body.note : undefined,
+      });
+
+      return res.status(201).json({ data: customer, rateLimit: getSigmaRateLimit() });
+    } catch (err) {
+      return sendSigmaError(res, err);
+    }
+  });
+
+  // Admin: Renew customer (or convert trial -> paid)
+  app.post("/api/admin/sigma/customers/:id/renew", adminAuth, async (req, res) => {
+    try {
+      const customer = await renewSigmaCustomer(req.params.id, {
+        package_id:
+          typeof req.body?.package_id === "string" && req.body.package_id.trim()
+            ? req.body.package_id.trim()
+            : undefined,
+        connections:
+          req.body?.connections !== undefined && Number(req.body.connections) >= 1
+            ? Number(req.body.connections)
+            : undefined,
+      });
+      return res.json({ data: customer, rateLimit: getSigmaRateLimit() });
+    } catch (err) {
+      return sendSigmaError(res, err);
+    }
+  });
+
+  // Admin: Add courtesy days
+  app.post("/api/admin/sigma/customers/:id/courtesy-days", adminAuth, async (req, res) => {
+    const days = Number(req.body?.days);
+    if (!Number.isFinite(days) || days < 1 || days > 365) {
+      return res.status(400).json({ error: "Informe um número de dias entre 1 e 365." });
+    }
+    try {
+      const customer = await addSigmaCourtesyDays(req.params.id, days);
+      return res.json({ data: customer, rateLimit: getSigmaRateLimit() });
+    } catch (err) {
+      return sendSigmaError(res, err);
+    }
+  });
+
+  // Admin: Change package
+  app.put("/api/admin/sigma/customers/:id/package", adminAuth, async (req, res) => {
+    const packageId = typeof req.body?.package_id === "string" ? req.body.package_id.trim() : "";
+    if (!packageId) {
+      return res.status(400).json({ error: "Selecione o novo pacote." });
+    }
+    try {
+      const customer = await changeSigmaCustomerPackage(req.params.id, packageId);
+      return res.json({ data: customer, rateLimit: getSigmaRateLimit() });
+    } catch (err) {
+      return sendSigmaError(res, err);
+    }
+  });
+
+  // Admin: Change connections
+  app.put("/api/admin/sigma/customers/:id/connections", adminAuth, async (req, res) => {
+    const connections = Number(req.body?.connections);
+    if (!Number.isFinite(connections) || connections < 1) {
+      return res.status(400).json({ error: "Informe pelo menos 1 conexão." });
+    }
+    try {
+      const customer = await changeSigmaCustomerConnections(req.params.id, connections);
+      return res.json({ data: customer, rateLimit: getSigmaRateLimit() });
+    } catch (err) {
+      return sendSigmaError(res, err);
+    }
+  });
+
+  // Admin: Resync customer
+  app.post("/api/admin/sigma/customers/:id/resync", adminAuth, async (req, res) => {
+    try {
+      const customer = await resyncSigmaCustomer(req.params.id);
+      return res.json({ data: customer, rateLimit: getSigmaRateLimit() });
+    } catch (err) {
+      return sendSigmaError(res, err);
+    }
+  });
+
+  // Admin: Delete customer
+  app.delete("/api/admin/sigma/customers/:id", adminAuth, async (req, res) => {
+    try {
+      const result = await deleteSigmaCustomer(req.params.id);
+      return res.json({ data: result, rateLimit: getSigmaRateLimit() });
+    } catch (err) {
+      return sendSigmaError(res, err);
     }
   });
 

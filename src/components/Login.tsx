@@ -1,5 +1,4 @@
-import React, { useState, useEffect } from 'react';
-import { Link } from 'react-router-dom';
+import React, { useState } from 'react';
 import {
   User,
   Lock,
@@ -8,8 +7,10 @@ import {
   Loader2,
   Eye,
   EyeOff,
-  Server as ServerIcon,
-  Settings,
+  Clock,
+  Copy,
+  Check,
+  X,
 } from 'lucide-react';
 import { Server, UserInfo } from '../types';
 import { useAppConfig } from '../hooks/useAppConfig';
@@ -18,36 +19,31 @@ interface LoginProps {
   onLogin: (server: Server, user: string, pass: string, userInfo?: UserInfo) => void;
 }
 
+interface TrialResult {
+  username: string;
+  password: string | null;
+  expires_at: string | null;
+  package: string | null;
+  server: Server | null;
+  user_info?: UserInfo;
+}
+
 export default function Login({ onLogin }: LoginProps) {
   const config = useAppConfig();
-  const [servers, setServers] = useState<Server[]>([]);
-  const [serversLoaded, setServersLoaded] = useState(false);
-  const [selectedServerId, setSelectedServerId] = useState<string>('auto');
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
 
-  useEffect(() => {
-    let active = true;
-    fetch('/api/servers')
-      .then((res) => (res.ok ? res.json() : []))
-      .then((data) => {
-        if (!active) return;
-        setServers(Array.isArray(data) ? data : []);
-      })
-      .catch(() => {
-        if (!active) return;
-        setServers([]);
-      })
-      .finally(() => {
-        if (active) setServersLoaded(true);
-      });
-    return () => {
-      active = false;
-    };
-  }, []);
+  // Self-service trial modal (only shown when enabled in /admin + SIGMA_API_TOKEN active)
+  const [trialModalOpen, setTrialModalOpen] = useState(false);
+  const [trialName, setTrialName] = useState('');
+  const [trialWhatsapp, setTrialWhatsapp] = useState('');
+  const [trialLoading, setTrialLoading] = useState(false);
+  const [trialError, setTrialError] = useState('');
+  const [trialResult, setTrialResult] = useState<TrialResult | null>(null);
+  const [copiedTrial, setCopiedTrial] = useState(false);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -59,11 +55,6 @@ export default function Login({ onLogin }: LoginProps) {
       return;
     }
 
-    if (servers.length === 0) {
-      setError('Nenhum servidor configurado. Configure ao menos um servidor no painel administrativo.');
-      return;
-    }
-
     setLoading(true);
     try {
       const res = await fetch('/api/xtream/detect', {
@@ -72,22 +63,66 @@ export default function Login({ onLogin }: LoginProps) {
         body: JSON.stringify({
           username: trimmedUser,
           password,
-          serverId: selectedServerId !== 'auto' ? Number(selectedServerId) : undefined,
         }),
       });
 
       const data = await res.json();
       if (!res.ok) {
-        setError(data?.error || 'Usuário ou senha incorretos, ou servidor indisponível.');
+        setError(data?.error || 'Usuário ou senha incorretos.');
         return;
       }
 
       onLogin(data.server, trimmedUser, password, data.user_info);
     } catch {
-      setError('Não foi possível conectar ao servidor. Verifique sua internet e tente novamente.');
+      setError('Não foi possível conectar. Verifique sua internet e tente novamente.');
     } finally {
       setLoading(false);
     }
+  };
+
+  const handleRequestTrial = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setTrialError('');
+    setTrialLoading(true);
+    try {
+      const res = await fetch('/api/trial/request', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          name: trialName.trim() || undefined,
+          whatsapp: trialWhatsapp.trim() || undefined,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        setTrialError(data?.error || 'Não foi possível gerar o teste agora.');
+        return;
+      }
+      setTrialResult(data);
+    } catch {
+      setTrialError('Erro de conexão ao gerar teste. Tente novamente.');
+    } finally {
+      setTrialLoading(false);
+    }
+  };
+
+  const handleCopyTrial = () => {
+    if (!trialResult) return;
+    const text = `Usuário: ${trialResult.username}\nSenha: ${trialResult.password || ''}`;
+    navigator.clipboard?.writeText(text);
+    setCopiedTrial(true);
+    setTimeout(() => setCopiedTrial(false), 2000);
+  };
+
+  const handleEnterWithTrial = () => {
+    if (!trialResult) return;
+    if (trialResult.server && trialResult.password) {
+      onLogin(trialResult.server, trialResult.username, trialResult.password, trialResult.user_info);
+      return;
+    }
+    setUsername(trialResult.username);
+    setPassword(trialResult.password || '');
+    setTrialModalOpen(false);
   };
 
   return (
@@ -116,17 +151,9 @@ export default function Login({ onLogin }: LoginProps) {
             {config.appName}
           </span>
         </div>
-
-        <Link
-          to="/admin"
-          className="text-xs font-medium text-zinc-400 hover:text-zinc-100 transition-colors flex items-center gap-1.5 py-2 px-3 rounded-lg hover:bg-white/[0.04] whitespace-nowrap"
-        >
-          <Settings className="w-3.5 h-3.5" />
-          <span>Painel Admin</span>
-        </Link>
       </header>
 
-      {/* Main Centered Split / Form */}
+      {/* Main Centered Form */}
       <main className="relative z-10 flex-1 flex items-center justify-center py-8">
         <div className="w-full max-w-md">
           <div className="mb-8">
@@ -134,7 +161,7 @@ export default function Login({ onLogin }: LoginProps) {
               Acesse sua programação
             </h1>
             <p className="text-sm md:text-base text-zinc-400 mt-2">
-              Entre com suas credenciais Xtream para assistir canais ao vivo, filmes e séries.
+              Informe seu usuário e senha para assistir canais ao vivo, filmes e séries.
             </p>
           </div>
 
@@ -151,21 +178,6 @@ export default function Login({ onLogin }: LoginProps) {
               >
                 <AlertCircle className="w-4 h-4 shrink-0 mt-0.5 text-red-400" />
                 <span>{error}</span>
-              </div>
-            )}
-
-            {serversLoaded && servers.length === 0 && (
-              <div className="bg-amber-500/10 border border-amber-500/25 text-amber-200 p-3.5 rounded-xl text-sm space-y-2">
-                <p className="font-medium">Nenhum servidor cadastrado ainda.</p>
-                <p className="text-xs text-amber-200/80">
-                  Acesse o painel administrativo para adicionar seu servidor Xtream Codes.
-                </p>
-                <Link
-                  to="/admin"
-                  className="inline-flex items-center gap-1.5 text-xs font-semibold text-amber-300 hover:text-white underline underline-offset-4"
-                >
-                  Configurar agora no /admin
-                </Link>
               </div>
             )}
 
@@ -223,58 +235,39 @@ export default function Login({ onLogin }: LoginProps) {
                   </button>
                 </div>
               </div>
-
-              {servers.length > 1 && (
-                <div>
-                  <label
-                    htmlFor="server-select"
-                    className="block text-xs font-medium text-zinc-400 mb-2"
-                  >
-                    Servidor
-                  </label>
-                  <div className="relative">
-                    <ServerIcon className="absolute left-3.5 top-1/2 -translate-y-1/2 w-4 h-4 text-zinc-500 pointer-events-none" />
-                    <select
-                      id="server-select"
-                      value={selectedServerId}
-                      onChange={(e) => setSelectedServerId(e.target.value)}
-                      disabled={loading}
-                      className="input-field pl-10 appearance-none cursor-pointer"
-                    >
-                      <option value="auto" className="bg-brand-elevated">
-                        Detectar automaticamente ({servers.length} servidores)
-                      </option>
-                      {servers.map((srv) => (
-                        <option key={srv.id} value={String(srv.id)} className="bg-brand-elevated">
-                          {srv.name}
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-                </div>
-              )}
             </div>
 
             <button
               id="login-submit-button"
               type="submit"
-              disabled={loading || (serversLoaded && servers.length === 0)}
+              disabled={loading}
               className="btn-primary w-full min-h-[48px] flex items-center justify-center gap-2 text-sm md:text-base"
             >
               {loading ? (
                 <>
                   <Loader2 className="w-4 h-4 animate-spin" />
-                  <span>Autenticando...</span>
+                  <span>Entrando...</span>
                 </>
               ) : (
                 <span>Entrar</span>
               )}
             </button>
 
-            {servers.length === 1 && (
-              <p className="text-center text-xs text-zinc-500">
-                Conectando ao servidor <span className="text-zinc-300">{servers[0].name}</span>
-              </p>
+            {config.publicTrialEnabled && (
+              <div className="pt-2 border-t border-white/[0.06]">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setTrialError('');
+                    setTrialResult(null);
+                    setTrialModalOpen(true);
+                  }}
+                  className="btn-secondary w-full min-h-[44px] flex items-center justify-center gap-2 text-sm"
+                >
+                  <Clock className="w-4 h-4 text-brand-accent" />
+                  <span>Gerar teste grátis</span>
+                </button>
+              </div>
             )}
           </form>
         </div>
@@ -283,6 +276,147 @@ export default function Login({ onLogin }: LoginProps) {
       <footer className="relative z-10 text-center py-2 text-xs text-zinc-500">
         Acesso restrito para assinantes autorizados · {config.appName}
       </footer>
+
+      {/* Self-service Trial Modal */}
+      {trialModalOpen && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-xs p-4"
+          onClick={() => setTrialModalOpen(false)}
+        >
+          <div
+            className="surface-panel p-6 max-w-md w-full"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between mb-4">
+              <h2 className="text-lg font-semibold text-white">
+                {trialResult ? 'Seu teste está pronto' : 'Gerar teste grátis'}
+              </h2>
+              <button
+                type="button"
+                onClick={() => setTrialModalOpen(false)}
+                className="p-1.5 text-zinc-400 hover:text-white rounded-lg cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            {trialResult ? (
+              <div className="space-y-4">
+                <p className="text-xs text-zinc-400">
+                  Guarde seu usuário e senha abaixo caso queira acessar em outro dispositivo.
+                </p>
+
+                <div className="p-4 rounded-xl bg-brand-elevated border border-white/[0.08] space-y-2 text-sm">
+                  <div className="flex items-center justify-between gap-4">
+                    <span className="text-zinc-400">Usuário</span>
+                    <span className="font-mono font-semibold text-white">
+                      {trialResult.username}
+                    </span>
+                  </div>
+                  {trialResult.password && (
+                    <div className="flex items-center justify-between gap-4">
+                      <span className="text-zinc-400">Senha</span>
+                      <span className="font-mono font-semibold text-white">
+                        {trialResult.password}
+                      </span>
+                    </div>
+                  )}
+                  {trialResult.expires_at && (
+                    <div className="flex items-center justify-between gap-4">
+                      <span className="text-zinc-400">Validade</span>
+                      <span className="font-mono tabular-nums text-xs text-zinc-300">
+                        {new Date(trialResult.expires_at).toLocaleString('pt-BR')}
+                      </span>
+                    </div>
+                  )}
+                </div>
+
+                <div className="flex gap-2.5">
+                  <button
+                    type="button"
+                    onClick={handleCopyTrial}
+                    className="btn-secondary flex items-center justify-center gap-1.5 text-xs px-4"
+                  >
+                    {copiedTrial ? (
+                      <Check className="w-4 h-4 text-emerald-400" />
+                    ) : (
+                      <Copy className="w-4 h-4" />
+                    )}
+                    <span>{copiedTrial ? 'Copiado' : 'Copiar'}</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleEnterWithTrial}
+                    className="btn-primary flex-1 text-sm"
+                  >
+                    Entrar e assistir agora
+                  </button>
+                </div>
+              </div>
+            ) : (
+              <form onSubmit={handleRequestTrial} className="space-y-4">
+                <p className="text-xs text-zinc-400 leading-relaxed">
+                  Gere um acesso temporário gratuito para testar os canais, filmes e séries agora
+                  mesmo.
+                </p>
+
+                {trialError && (
+                  <div
+                    role="alert"
+                    className="p-3 rounded-xl bg-red-500/10 border border-red-500/25 text-red-300 text-xs flex items-start gap-2"
+                  >
+                    <AlertCircle className="w-4 h-4 shrink-0 text-red-400 mt-0.5" />
+                    <span>{trialError}</span>
+                  </div>
+                )}
+
+                <div>
+                  <label className="block text-xs font-medium text-zinc-400 mb-1.5">
+                    Seu nome (opcional)
+                  </label>
+                  <input
+                    type="text"
+                    value={trialName}
+                    onChange={(e) => setTrialName(e.target.value)}
+                    placeholder="Como prefere ser chamado"
+                    className="input-field py-2.5 text-sm"
+                    disabled={trialLoading}
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-xs font-medium text-zinc-400 mb-1.5">
+                    WhatsApp (opcional)
+                  </label>
+                  <input
+                    type="tel"
+                    value={trialWhatsapp}
+                    onChange={(e) => setTrialWhatsapp(e.target.value)}
+                    placeholder="(11) 99999-9999"
+                    className="input-field py-2.5 text-sm"
+                    disabled={trialLoading}
+                  />
+                </div>
+
+                <button
+                  type="submit"
+                  disabled={trialLoading}
+                  className="btn-primary w-full min-h-[46px] flex items-center justify-center gap-2 text-sm"
+                >
+                  {trialLoading ? (
+                    <>
+                      <Loader2 className="w-4 h-4 animate-spin" />
+                      <span>Gerando acesso...</span>
+                    </>
+                  ) : (
+                    <span>Criar teste agora</span>
+                  )}
+                </button>
+              </form>
+            )}
+          </div>
+        </div>
+      )}
     </div>
   );
 }

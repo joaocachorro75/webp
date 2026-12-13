@@ -16,6 +16,7 @@ import {
   AlertCircle,
   Loader2,
   RefreshCw,
+  ExternalLink,
 } from 'lucide-react';
 import {
   Server,
@@ -26,6 +27,7 @@ import {
   VodInfo,
   Episode,
   SavedMediaItem,
+  SigmaAccountStatus,
 } from '../types';
 import { useAppConfig } from '../hooks/useAppConfig';
 import MediaPoster from './MediaPoster';
@@ -60,6 +62,27 @@ function getStreamNumericId(stream: Stream): number {
 
 function getStreamIcon(stream: Stream): string | undefined {
   return stream.stream_icon || stream.cover || undefined;
+}
+
+function isSafeExternalUrl(url?: string | null): url is string {
+  if (!url) return false;
+  try {
+    const parsed = new URL(url);
+    return parsed.protocol === 'https:' || parsed.protocol === 'http:';
+  } catch {
+    return false;
+  }
+}
+
+function formatSigmaDate(iso?: string | null): string | null {
+  if (!iso) return null;
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return null;
+  return d.toLocaleDateString('pt-BR', {
+    day: '2-digit',
+    month: '2-digit',
+    year: 'numeric',
+  });
 }
 
 export default function Player({ server, user, pass, userInfo, onLogout }: PlayerProps) {
@@ -98,6 +121,8 @@ export default function Player({ server, user, pass, userInfo, onLogout }: Playe
   const [categoriesOpen, setCategoriesOpen] = useState(false);
   const [showLogoutConfirm, setShowLogoutConfirm] = useState(false);
   const [showAccountInfo, setShowAccountInfo] = useState(false);
+  const [sigmaAccount, setSigmaAccount] = useState<SigmaAccountStatus | null>(null);
+  const [loadingSigmaAccount, setLoadingSigmaAccount] = useState(false);
 
   const [deferredPrompt, setDeferredPrompt] = useState<any>(null);
   const [isInstallable, setIsInstallable] = useState(false);
@@ -139,6 +164,46 @@ export default function Player({ server, user, pass, userInfo, onLogout }: Playe
       // ignore quota errors
     }
   }, [recents, storagePrefix]);
+
+  // Fetch Sigma renewal info when Account modal opens
+  useEffect(() => {
+    if (!showAccountInfo || !config.showRenewLinkInPlayer) {
+      return;
+    }
+
+    let cancelled = false;
+    setLoadingSigmaAccount(true);
+
+    fetch('/api/player/account-status', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        serverId: server.id,
+        username: user,
+        password: pass,
+      }),
+    })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data: SigmaAccountStatus | null) => {
+        if (!cancelled) {
+          setSigmaAccount(data?.available ? data : null);
+        }
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setSigmaAccount(null);
+        }
+      })
+      .finally(() => {
+        if (!cancelled) {
+          setLoadingSigmaAccount(false);
+        }
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [showAccountInfo, config.showRenewLinkInPlayer, server.id, user, pass]);
 
   // PWA Install prompt
   useEffect(() => {
@@ -1623,9 +1688,51 @@ export default function Player({ server, user, pass, userInfo, onLogout }: Playe
                   </div>
                 </>
               )}
+              {sigmaAccount?.available && (
+                <>
+                  {sigmaAccount.package && (
+                    <div className="flex items-center justify-between py-2 border-t border-white/[0.06]">
+                      <dt className="text-zinc-400">Plano</dt>
+                      <dd className="font-medium text-zinc-100 text-right">
+                        {sigmaAccount.package}
+                        {sigmaAccount.is_trial === 'YES' ? ' (Teste)' : ''}
+                      </dd>
+                    </div>
+                  )}
+                  {!userInfo && formatSigmaDate(sigmaAccount.expires_at) && (
+                    <div className="flex items-center justify-between py-2 border-t border-white/[0.06]">
+                      <dt className="text-zinc-400">Validade</dt>
+                      <dd className="font-mono tabular-nums text-zinc-100">
+                        {formatSigmaDate(sigmaAccount.expires_at)}
+                      </dd>
+                    </div>
+                  )}
+                </>
+              )}
             </dl>
 
-            <div className="mt-6 flex gap-3">
+            {config.showRenewLinkInPlayer && (
+              <div className="mt-5">
+                {loadingSigmaAccount ? (
+                  <div className="flex items-center justify-center gap-2 py-2.5 text-xs text-zinc-400">
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    <span>Verificando link de renovação...</span>
+                  </div>
+                ) : isSafeExternalUrl(sigmaAccount?.renew_url) ? (
+                  <a
+                    href={sigmaAccount.renew_url}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="btn-primary w-full py-2.5 px-4 text-sm flex items-center justify-center gap-2"
+                  >
+                    <span>Renovar assinatura</span>
+                    <ExternalLink className="w-4 h-4 shrink-0" />
+                  </a>
+                ) : null}
+              </div>
+            )}
+
+            <div className="mt-4 flex gap-3">
               <button
                 type="button"
                 onClick={() => setShowAccountInfo(false)}

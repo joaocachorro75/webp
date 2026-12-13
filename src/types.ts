@@ -133,6 +133,91 @@ export interface AppConfig {
   appName: string;
   logoUrl: string | null;
   faviconUrl: string | null;
+  publicTrialEnabled?: boolean;
+  showRenewLinkInPlayer?: boolean;
+}
+
+export interface SigmaSettings {
+  publicTrialEnabled: boolean;
+  trialServerId: string | null;
+  trialPackageId: string | null;
+  trialHours: number | null;
+  trialCooldownHours: number;
+  showRenewLinkInPlayer: boolean;
+}
+
+export interface SigmaRateLimitInfo {
+  limit: number | null;
+  remaining: number | null;
+  resetAt: number | null;
+  retryAfter: number | null;
+  updatedAt: number;
+}
+
+export interface SigmaPaginationMeta {
+  current_page: number;
+  per_page: number;
+  total: number;
+  last_page: number;
+  from: number | null;
+  to: number | null;
+}
+
+export interface SigmaServer {
+  id: string;
+  name: string;
+  type: string;
+  status: string;
+  max_connections?: number | null;
+}
+
+export interface SigmaPackage {
+  id: string;
+  server_id: string;
+  server: string | null;
+  name: string;
+  status: string;
+  is_trial: 'YES' | 'NO' | null;
+  is_adult?: boolean;
+  plan_price: number;
+  credits: number;
+  duration: number;
+  duration_in: string;
+  connections: number;
+}
+
+export interface SigmaCustomer {
+  id: string;
+  server_id: string | null;
+  package_id: string | null;
+  created_at: string | null;
+  expires_at: string | null;
+  username: string;
+  password: string | null;
+  name: string | null;
+  email: string | null;
+  whatsapp: string | null;
+  telegram: string | null;
+  status: 'ACTIVE' | 'INACTIVE' | 'EXPIRED';
+  is_trial: 'YES' | 'NO';
+  connections: number;
+  server: string | null;
+  package: string | null;
+  note: string | null;
+  plan_price: number | null;
+  renew_url: string | null;
+  m3u_url: string | null;
+  m3u_url_short: string | null;
+}
+
+export interface SigmaAccountStatus {
+  available: boolean;
+  status?: string;
+  is_trial?: 'YES' | 'NO';
+  expires_at?: string | null;
+  package?: string | null;
+  connections?: number;
+  renew_url?: string | null;
 }
 
 export interface OnlineUser {
