@@ -1,0 +1,126 @@
+{
+  "1": [
+    {
+      "ts": 1797198621301,
+      "ok": true,
+      "latencyMs": 269,
+      "status": 404
+    }
+  ],
+  "2": [
+    {
+      "ts": 1797198621225,
+      "ok": true,
+      "latencyMs": 193,
+      "status": 404
+    }
+  ],
+  "3": [
+    {
+      "ts": 1797198621073,
+      "ok": false,
+      "latencyMs": null,
+      "status": 0,
+      "error": "DNS não resolvido"
+    }
+  ],
+  "4": [
+    {
+      "ts": 1797198621108,
+      "ok": false,
+      "latencyMs": null,
+      "status": 0,
+      "error": "DNS não resolvido"
+    }
+  ],
+  "5": [
+    {
+      "ts": 1797198621082,
+      "ok": false,
+      "latencyMs": null,
+      "status": 0,
+      "error": "DNS não resolvido"
+    }
+  ],
+  "6": [
+    {
+      "ts": 1797198621350,
+      "ok": true,
+      "latencyMs": 277,
+      "status": 404
+    }
+  ],
+  "7": [
+    {
+      "ts": 1797198621300,
+      "ok": true,
+      "latencyMs": 218,
+      "status": 404
+    }
+  ],
+  "8": [
+    {
+      "ts": 1797198627131,
+      "ok": false,
+      "latencyMs": null,
+      "status": 0,
+      "error": "Tempo esgotado"
+    }
+  ],
+  "9": [
+    {
+      "ts": 1797198621740,
+      "ok": true,
+      "latencyMs": 514,
+      "status": 401
+    }
+  ],
+  "10": [
+    {
+      "ts": 1797198621618,
+      "ok": true,
+      "latencyMs": 318,
+      "status": 404
+    }
+  ],
+  "11": [
+    {
+      "ts": 1797198621447,
+      "ok": true,
+      "latencyMs": 146,
+      "status": 404
+    }
+  ],
+  "12": [
+    {
+      "ts": 1797198621490,
+      "ok": true,
+      "latencyMs": 140,
+      "status": 404
+    }
+  ],
+  "13": [
+    {
+      "ts": 1797198622107,
+      "ok": true,
+      "latencyMs": 660,
+      "status": 404
+    }
+  ],
+  "14": [
+    {
+      "ts": 1797198621839,
+      "ok": true,
+      "latencyMs": 349,
+      "status": 404
+    }
+  ],
+  "15": [
+    {
+      "ts": 1797198622364,
+      "ok": true,
+      "latencyMs": 746,
+      "status": 404
+    }
+  ]
+}

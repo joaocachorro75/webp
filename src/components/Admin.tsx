@@ -21,9 +21,11 @@ import {
   CheckCircle2,
   Loader2,
   KeyRound,
+  Activity,
 } from 'lucide-react';
 import { AdminServer, AppConfig, OnlineUser } from '../types';
 import SigmaAdminTab from './SigmaAdminTab';
+import ServerMonitorTab from './ServerMonitorTab';
 
 interface ToastMessage {
   id: number;
@@ -56,7 +58,7 @@ export default function Admin() {
   const [confirmPasswordInput, setConfirmPasswordInput] = useState('');
   const [authError, setAuthError] = useState('');
   const [authSubmitting, setAuthSubmitting] = useState(false);
-  const [activeSection, setActiveSection] = useState<'general' | 'sigma'>('general');
+  const [activeSection, setActiveSection] = useState<'general' | 'monitor' | 'sigma'>('general');
 
   const [servers, setServers] = useState<AdminServer[]>([]);
   const [onlineUsers, setOnlineUsers] = useState<OnlineUser[]>([]);
@@ -631,7 +633,7 @@ export default function Admin() {
         <div
           role="tablist"
           aria-label="Seções do painel administrativo"
-          className="inline-flex items-center p-1 rounded-xl bg-brand-surface border border-white/[0.08]"
+          className="inline-flex flex-wrap items-center p-1 rounded-xl bg-brand-surface border border-white/[0.08]"
         >
           <button
             type="button"
@@ -646,6 +648,20 @@ export default function Admin() {
           >
             <ServerIcon className="w-4 h-4 shrink-0" />
             <span>Geral &amp; Servidores</span>
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={activeSection === 'monitor'}
+            onClick={() => setActiveSection('monitor')}
+            className={`px-4 py-2 rounded-lg text-sm font-medium flex items-center gap-2 transition-colors cursor-pointer whitespace-nowrap ${
+              activeSection === 'monitor'
+                ? 'bg-brand-accent text-white shadow-sm'
+                : 'text-zinc-400 hover:text-zinc-100'
+            }`}
+          >
+            <Activity className="w-4 h-4 shrink-0" />
+            <span>Monitoramento</span>
           </button>
           <button
             type="button"
@@ -665,6 +681,12 @@ export default function Admin() {
 
         {activeSection === 'sigma' ? (
           <SigmaAdminTab
+            token={token}
+            onUnauthorized={handleUnauthorized}
+            showToast={showToast}
+          />
+        ) : activeSection === 'monitor' ? (
+          <ServerMonitorTab
             token={token}
             onUnauthorized={handleUnauthorized}
             showToast={showToast}

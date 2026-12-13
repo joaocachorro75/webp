@@ -159,6 +159,25 @@ export default function VideoModal({
     let cancelled = false;
     let mediaRecoveryAttempts = 0;
     let networkRecoveryAttempts = 0;
+    const loadStartedAt = performance.now();
+    let hasPlayedOnce = false;
+    let hasReportedFatalError = false;
+    let isSeeking = false;
+    let waitingStartedAt: number | null = null;
+    let lastRebufferSentAt = 0;
+
+    const reportMetric = (event: 'play_start' | 'rebuffer' | 'play_error', ms?: number) => {
+      fetch('/api/playback/quality', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        keepalive: true,
+        body: JSON.stringify({
+          serverId: server.id,
+          event,
+          ...(typeof ms === 'number' ? { ms: Math.round(ms) } : {}),
+        }),
+      }).catch(() => {});
+    };
 
     setStatus('loading');
     setErrorMessage('');
@@ -181,11 +200,35 @@ export default function VideoModal({
     const useHls = primaryExt === 'm3u8';
     const streamUrl = buildStreamUrl(primaryExt);
 
+    const onSeeking = () => {
+      isSeeking = true;
+      waitingStartedAt = null;
+    };
+    const onSeeked = () => {
+      isSeeking = false;
+    };
     const onPlaying = () => {
-      if (!cancelled) setStatus('playing');
+      if (cancelled) return;
+      setStatus('playing');
+      const now = performance.now();
+      if (!hasPlayedOnce) {
+        hasPlayedOnce = true;
+        reportMetric('play_start', now - loadStartedAt);
+      } else if (waitingStartedAt !== null) {
+        const stallMs = now - waitingStartedAt;
+        waitingStartedAt = null;
+        if (stallMs >= 700 && now - lastRebufferSentAt > 4000) {
+          lastRebufferSentAt = now;
+          reportMetric('rebuffer', stallMs);
+        }
+      }
     };
     const onWaiting = () => {
-      if (!cancelled) setStatus('loading');
+      if (cancelled) return;
+      setStatus('loading');
+      if (hasPlayedOnce && !isSeeking && waitingStartedAt === null) {
+        waitingStartedAt = performance.now();
+      }
     };
     const onNativeError = () => {
       if (cancelled) return;
@@ -195,12 +238,18 @@ export default function VideoModal({
         attemptPlay(video);
         return;
       }
+      if (!hasReportedFatalError) {
+        hasReportedFatalError = true;
+        reportMetric('play_error');
+      }
       setStatus('error');
       setErrorMessage(
         'Não foi possível reproduzir este conteúdo no navegador. O formato ou servidor pode estar indisponível.'
       );
     };
 
+    video.addEventListener('seeking', onSeeking);
+    video.addEventListener('seeked', onSeeked);
     video.addEventListener('playing', onPlaying);
     video.addEventListener('waiting', onWaiting);
     video.addEventListener('error', onNativeError);
@@ -248,6 +297,10 @@ export default function VideoModal({
 
         hls.destroy();
         hlsRef.current = null;
+        if (!hasReportedFatalError) {
+          hasReportedFatalError = true;
+          reportMetric('play_error');
+        }
         setStatus('error');
         setErrorMessage(
           'Não foi possível carregar a transmissão ao vivo. Verifique sua conexão ou tente novamente.'
@@ -263,12 +316,14 @@ export default function VideoModal({
 
     return () => {
       cancelled = true;
+      video.removeEventListener('seeking', onSeeking);
+      video.removeEventListener('seeked', onSeeked);
       video.removeEventListener('playing', onPlaying);
       video.removeEventListener('waiting', onWaiting);
       video.removeEventListener('error', onNativeError);
       cleanup();
     };
-  }, [buildStreamUrl, item.mediaType, item.containerExtension, attemptPlay, retrySeed]);
+  }, [buildStreamUrl, item.mediaType, item.containerExtension, attemptPlay, retrySeed, server.id]);
 
   // Keyboard shortcuts & Fullscreen listener
   useEffect(() => {

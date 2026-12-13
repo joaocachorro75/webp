@@ -53,6 +53,8 @@ const STREAM_USER_AGENT =
 const DATA_DIR = path.resolve(process.env.DATA_DIR || path.join(__dirname, "data"));
 const SERVERS_FILE = path.join(DATA_DIR, "servers.json");
 const SEEDED_SERVERS_FILE = path.join(DATA_DIR, "seeded-servers.json");
+const SERVER_MONITOR_FILE = path.join(DATA_DIR, "server-monitor.json");
+const PLAYBACK_QUALITY_FILE = path.join(DATA_DIR, "playback-quality.json");
 const SESSIONS_FILE = path.join(DATA_DIR, "sessions.json");
 const CONFIG_FILE = path.join(DATA_DIR, "config.json");
 const ADMIN_AUTH_FILE = path.join(DATA_DIR, "admin-auth.json");
@@ -304,30 +306,39 @@ async function assertSafeExternalUrl(rawUrl: string): Promise<URL> {
   return parsed;
 }
 
-function signStreamUrl(targetUrl: string): { exp: string; sig: string } {
+function signStreamUrl(targetUrl: string, serverId?: number): { exp: string; sig: string } {
   const exp = String(Date.now() + STREAM_SIGNATURE_TTL_MS);
+  const sidPart = typeof serverId === "number" && Number.isFinite(serverId) ? `|${serverId}` : "";
   const sig = crypto
     .createHmac("sha256", STREAM_SIGNING_KEY)
-    .update(`${targetUrl}|${exp}`)
+    .update(`${targetUrl}|${exp}${sidPart}`)
     .digest("hex");
   return { exp, sig };
 }
 
-function verifyStreamSignature(targetUrl: string, exp: string, sig: string): boolean {
+function verifyStreamSignature(
+  targetUrl: string,
+  exp: string,
+  sig: string,
+  serverIdRaw?: string
+): boolean {
   const expMs = Number(exp);
   if (!Number.isFinite(expMs) || Date.now() > expMs) return false;
+  const sidPart = serverIdRaw ? `|${serverIdRaw}` : "";
   const expected = crypto
     .createHmac("sha256", STREAM_SIGNING_KEY)
-    .update(`${targetUrl}|${exp}`)
+    .update(`${targetUrl}|${exp}${sidPart}`)
     .digest("hex");
   const a = Buffer.from(sig, "utf-8");
   const b = Buffer.from(expected, "utf-8");
   return a.length === b.length && crypto.timingSafeEqual(a, b);
 }
 
-function buildProxiedSignedUrl(absoluteUrl: string): string {
-  const { exp, sig } = signStreamUrl(absoluteUrl);
-  return `/api/stream?url=${encodeURIComponent(absoluteUrl)}&exp=${exp}&sig=${sig}`;
+function buildProxiedSignedUrl(absoluteUrl: string, serverId?: number): string {
+  const { exp, sig } = signStreamUrl(absoluteUrl, serverId);
+  const sidQuery =
+    typeof serverId === "number" && Number.isFinite(serverId) ? `&sid=${serverId}` : "";
+  return `/api/stream?url=${encodeURIComponent(absoluteUrl)}&exp=${exp}&sig=${sig}${sidQuery}`;
 }
 
 // Follow HTTP redirects manually while enforcing SSRF checks on every hop
@@ -368,7 +379,11 @@ async function axiosWithSafeRedirects(
   throw new Error("Limite de redirecionamentos excedido");
 }
 
-function rewriteHlsPlaylist(content: string, finalPlaylistUrl: string): string {
+function rewriteHlsPlaylist(
+  content: string,
+  finalPlaylistUrl: string,
+  serverId?: number
+): string {
   const baseUrl = finalPlaylistUrl;
   const lines = content.split(/\r?\n/);
 
@@ -383,7 +398,7 @@ function rewriteHlsPlaylist(content: string, finalPlaylistUrl: string): string {
           return line.replace(/URI="([^"]+)"/g, (_match, uriValue: string) => {
             try {
               const abs = new URL(uriValue, baseUrl).href;
-              return `URI="${buildProxiedSignedUrl(abs)}"`;
+              return `URI="${buildProxiedSignedUrl(abs, serverId)}"`;
             } catch {
               return `URI="${uriValue}"`;
             }
@@ -394,7 +409,7 @@ function rewriteHlsPlaylist(content: string, finalPlaylistUrl: string): string {
 
       try {
         const absoluteUrl = new URL(trimmed, baseUrl).href;
-        return buildProxiedSignedUrl(absoluteUrl);
+        return buildProxiedSignedUrl(absoluteUrl, serverId);
       } catch {
         return line;
       }
@@ -685,13 +700,556 @@ function saveTrialClaims(map: Map<string, number>) {
   }
 }
 
+interface ServerProbeSample {
+  ts: number;
+  ok: boolean;
+  latencyMs: number | null;
+  status: number;
+  error?: string;
+}
+
+const MONITOR_HISTORY_LIMIT = 24;
+const MONITOR_INTERVAL_MS = 5 * 60 * 1000;
+const MONITOR_SLOW_THRESHOLD_MS = 900;
+const MONITOR_CHECK_COOLDOWN_MS = 5_000;
+
+function loadServerMonitorHistory(): Map<number, ServerProbeSample[]> {
+  const map = new Map<number, ServerProbeSample[]>();
+  try {
+    if (fs.existsSync(SERVER_MONITOR_FILE)) {
+      const parsed = JSON.parse(fs.readFileSync(SERVER_MONITOR_FILE, "utf-8"));
+      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+        for (const [idStr, samples] of Object.entries(parsed)) {
+          const id = Number(idStr);
+          if (Number.isFinite(id) && Array.isArray(samples)) {
+            const clean = samples
+              .filter(
+                (s): s is ServerProbeSample =>
+                  Boolean(s) && typeof s.ts === "number" && typeof s.ok === "boolean"
+              )
+              .slice(-MONITOR_HISTORY_LIMIT);
+            map.set(id, clean);
+          }
+        }
+      }
+    }
+  } catch (err) {
+    console.error("[Monitor] Error loading server monitor history:", err);
+  }
+  return map;
+}
+
+function saveServerMonitorHistory(map: Map<number, ServerProbeSample[]>) {
+  try {
+    const obj: Record<string, ServerProbeSample[]> = {};
+    map.forEach((samples, id) => {
+      obj[String(id)] = samples.slice(-MONITOR_HISTORY_LIMIT);
+    });
+    writeJsonAtomic(SERVER_MONITOR_FILE, obj);
+  } catch (err) {
+    console.error("[Monitor] Error saving server monitor history:", err);
+  }
+}
+
+function formatProbeError(err: any, httpStatus?: number): string {
+  if (typeof httpStatus === "number" && httpStatus >= 500) {
+    return `Erro HTTP ${httpStatus}`;
+  }
+  const code = String(err?.code || "").toUpperCase();
+  const msg = String(err?.message || "");
+  if (code === "ECONNABORTED" || /timeout/i.test(msg)) return "Tempo esgotado";
+  if (code === "ENOTFOUND" || code === "EAI_AGAIN" || /resolver/i.test(msg)) {
+    return "DNS não resolvido";
+  }
+  if (code === "ECONNREFUSED") return "Conexão recusada";
+  if (code === "ECONNRESET") return "Conexão encerrada";
+  if (msg.includes("não permitido")) return "Endereço bloqueado";
+  return "Inacessível";
+}
+
+interface PlaybackQualityEvent {
+  ts: number;
+  type: "play_start" | "rebuffer" | "play_error" | "stream_ok" | "stream_err";
+  ms?: number;
+}
+
+const PLAYBACK_WINDOW_MS = 24 * 60 * 60 * 1000;
+const PLAYBACK_EVENTS_LIMIT = 300;
+const VALID_PLAYBACK_EVENT_TYPES = new Set([
+  "play_start",
+  "rebuffer",
+  "play_error",
+  "stream_ok",
+  "stream_err",
+]);
+
+function loadPlaybackQualityEvents(): Map<number, PlaybackQualityEvent[]> {
+  const map = new Map<number, PlaybackQualityEvent[]>();
+  const cutoff = Date.now() - PLAYBACK_WINDOW_MS;
+  try {
+    if (fs.existsSync(PLAYBACK_QUALITY_FILE)) {
+      const parsed = JSON.parse(fs.readFileSync(PLAYBACK_QUALITY_FILE, "utf-8"));
+      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+        for (const [idStr, events] of Object.entries(parsed)) {
+          const id = Number(idStr);
+          if (Number.isFinite(id) && Array.isArray(events)) {
+            const clean = events
+              .filter(
+                (e): e is PlaybackQualityEvent =>
+                  Boolean(e) &&
+                  typeof e.ts === "number" &&
+                  e.ts >= cutoff &&
+                  VALID_PLAYBACK_EVENT_TYPES.has(e.type)
+              )
+              .slice(-PLAYBACK_EVENTS_LIMIT);
+            if (clean.length > 0) {
+              map.set(id, clean);
+            }
+          }
+        }
+      }
+    }
+  } catch (err) {
+    console.error("[Monitor] Error loading playback quality data:", err);
+  }
+  return map;
+}
+
+let playbackQualityDirty = false;
+let playbackQualitySaveTimer: ReturnType<typeof setTimeout> | null = null;
+
+function flushPlaybackQuality(map: Map<number, PlaybackQualityEvent[]>) {
+  if (playbackQualitySaveTimer) {
+    clearTimeout(playbackQualitySaveTimer);
+    playbackQualitySaveTimer = null;
+  }
+  playbackQualityDirty = false;
+  try {
+    const cutoff = Date.now() - PLAYBACK_WINDOW_MS;
+    const obj: Record<string, PlaybackQualityEvent[]> = {};
+    map.forEach((events, id) => {
+      const recent = events.filter((e) => e.ts >= cutoff).slice(-PLAYBACK_EVENTS_LIMIT);
+      if (recent.length > 0) {
+        obj[String(id)] = recent;
+      }
+    });
+    writeJsonAtomic(PLAYBACK_QUALITY_FILE, obj);
+  } catch (err) {
+    console.error("[Monitor] Error saving playback quality data:", err);
+  }
+}
+
+function schedulePlaybackQualitySave(map: Map<number, PlaybackQualityEvent[]>) {
+  playbackQualityDirty = true;
+  if (playbackQualitySaveTimer) return;
+  playbackQualitySaveTimer = setTimeout(() => {
+    playbackQualitySaveTimer = null;
+    if (playbackQualityDirty) {
+      flushPlaybackQuality(map);
+    }
+  }, 10_000);
+  playbackQualitySaveTimer.unref();
+}
+
 // ============ INITIALIZE STATE ============
 let servers = loadServers();
 const sessions = loadSessions();
 let appConfig = loadConfig();
 let sigmaSettings = loadSigmaSettings();
 const trialClaims = loadTrialClaims();
+const serverMonitorHistory = loadServerMonitorHistory();
+const playbackQualityMap = loadPlaybackQualityEvents();
+const playbackRateLimiter = new Map<string, { count: number; resetAt: number }>();
 let nextServerId = servers.length > 0 ? Math.max(...servers.map((s) => s.id)) + 1 : 1;
+let monitorProbeInFlight: Promise<void> | null = null;
+let lastFullMonitorCheckAt: number | null = null;
+
+function recordPlaybackEvent(
+  serverId: number,
+  type: PlaybackQualityEvent["type"],
+  ms?: number
+) {
+  if (!Number.isFinite(serverId)) return;
+  const now = Date.now();
+  const cutoff = now - PLAYBACK_WINDOW_MS;
+  const list = playbackQualityMap.get(serverId) || [];
+
+  // Prune expired events lazily
+  while (list.length > 0 && list[0].ts < cutoff) {
+    list.shift();
+  }
+
+  const event: PlaybackQualityEvent = { ts: now, type };
+  if (typeof ms === "number" && Number.isFinite(ms)) {
+    event.ms = Math.max(0, Math.min(60_000, Math.round(ms)));
+  }
+  list.push(event);
+  if (list.length > PLAYBACK_EVENTS_LIMIT) {
+    list.splice(0, list.length - PLAYBACK_EVENTS_LIMIT);
+  }
+  playbackQualityMap.set(serverId, list);
+  schedulePlaybackQualitySave(playbackQualityMap);
+}
+
+function computeServerPlaybackQuality(serverId: number) {
+  const cutoff = Date.now() - PLAYBACK_WINDOW_MS;
+  const raw = playbackQualityMap.get(serverId) || [];
+  const events = raw.filter((e) => e.ts >= cutoff);
+
+  let plays = 0;
+  let errors = 0;
+  let rebuffers = 0;
+  let streamOk = 0;
+  let streamErrors = 0;
+  let startupSum = 0;
+  let startupCount = 0;
+  let ttfbSum = 0;
+  let ttfbCount = 0;
+  let lastEventAt: number | null = null;
+
+  for (const ev of events) {
+    if (lastEventAt === null || ev.ts > lastEventAt) lastEventAt = ev.ts;
+    if (ev.type === "play_start") {
+      plays += 1;
+      if (typeof ev.ms === "number" && ev.ms > 0) {
+        startupSum += ev.ms;
+        startupCount += 1;
+      }
+    } else if (ev.type === "play_error") {
+      errors += 1;
+    } else if (ev.type === "rebuffer") {
+      rebuffers += 1;
+    } else if (ev.type === "stream_ok") {
+      streamOk += 1;
+      if (typeof ev.ms === "number" && ev.ms > 0) {
+        ttfbSum += ev.ms;
+        ttfbCount += 1;
+      }
+    } else if (ev.type === "stream_err") {
+      streamErrors += 1;
+    }
+  }
+
+  const streamRequests = streamOk + streamErrors;
+  const totalAttempts = plays + errors;
+  const avgStartupMs = startupCount > 0 ? Math.round(startupSum / startupCount) : null;
+  const avgStreamTtfbMs = ttfbCount > 0 ? Math.round(ttfbSum / ttfbCount) : null;
+  const rebuffersPerPlay =
+    plays > 0 ? Math.round((rebuffers / plays) * 10) / 10 : null;
+
+  let successRate: number | null = null;
+  if (totalAttempts > 0) {
+    successRate = Math.round((plays / totalAttempts) * 1000) / 10;
+  } else if (streamRequests > 0) {
+    successRate = Math.round((streamOk / streamRequests) * 1000) / 10;
+  }
+
+  let qualityScore: number | null = null;
+  let qualityLabel: "Excelente" | "Boa" | "Instável" | "Ruim" | "Sem dados" = "Sem dados";
+
+  if (successRate !== null) {
+    let score = successRate;
+    if (rebuffersPerPlay !== null && rebuffersPerPlay > 0) {
+      score -= Math.min(35, rebuffersPerPlay * 12);
+    }
+    if (avgStartupMs !== null && avgStartupMs > 2500) {
+      score -= Math.min(18, ((avgStartupMs - 2500) / 1000) * 3.5);
+    }
+    if (streamRequests >= 5 && streamErrors > 0) {
+      const segErrPct = (streamErrors / streamRequests) * 100;
+      score -= Math.min(20, segErrPct * 0.5);
+    }
+    qualityScore = Math.max(0, Math.min(100, Math.round(score)));
+    if (qualityScore >= 85) qualityLabel = "Excelente";
+    else if (qualityScore >= 70) qualityLabel = "Boa";
+    else if (qualityScore >= 50) qualityLabel = "Instável";
+    else qualityLabel = "Ruim";
+  }
+
+  return {
+    plays,
+    errors,
+    rebuffers,
+    rebuffersPerPlay,
+    avgStartupMs,
+    avgStreamTtfbMs,
+    streamRequests,
+    streamErrors,
+    successRate,
+    qualityLabel,
+    qualityScore,
+    lastEventAt,
+  };
+}
+
+function recordServerProbe(serverId: number, sample: ServerProbeSample) {
+  const existing = serverMonitorHistory.get(serverId) || [];
+  existing.push(sample);
+  if (existing.length > MONITOR_HISTORY_LIMIT) {
+    existing.splice(0, existing.length - MONITOR_HISTORY_LIMIT);
+  }
+  serverMonitorHistory.set(serverId, existing);
+}
+
+async function probeSingleServer(server: ServerRecord): Promise<ServerProbeSample> {
+  const started = Date.now();
+  try {
+    const { response } = await axiosWithSafeRedirects(`${server.url}/player_api.php`, {
+      method: "get",
+      timeout: 6000,
+      headers: { "User-Agent": STREAM_USER_AGENT },
+    });
+    const latencyMs = Date.now() - started;
+    const ok = response.status < 500;
+    const sample: ServerProbeSample = {
+      ts: Date.now(),
+      ok,
+      latencyMs: ok ? latencyMs : null,
+      status: response.status,
+      ...(ok ? {} : { error: formatProbeError(null, response.status) }),
+    };
+    recordServerProbe(server.id, sample);
+    return sample;
+  } catch (err: any) {
+    const sample: ServerProbeSample = {
+      ts: Date.now(),
+      ok: false,
+      latencyMs: null,
+      status: 0,
+      error: formatProbeError(err),
+    };
+    recordServerProbe(server.id, sample);
+    return sample;
+  }
+}
+
+async function probeAllServers(force = false): Promise<void> {
+  if (monitorProbeInFlight) {
+    return monitorProbeInFlight;
+  }
+  if (
+    !force &&
+    lastFullMonitorCheckAt !== null &&
+    Date.now() - lastFullMonitorCheckAt < MONITOR_CHECK_COOLDOWN_MS
+  ) {
+    return;
+  }
+
+  monitorProbeInFlight = (async () => {
+    const snapshot = [...servers];
+    const concurrency = 5;
+    let cursor = 0;
+
+    const worker = async () => {
+      while (cursor < snapshot.length) {
+        const current = snapshot[cursor++];
+        if (current) {
+          await probeSingleServer(current);
+        }
+      }
+    };
+
+    await Promise.all(
+      Array.from({ length: Math.min(concurrency, snapshot.length) }, () => worker())
+    );
+
+    // Prune monitor entries for removed servers
+    const activeIds = new Set(servers.map((s) => s.id));
+    serverMonitorHistory.forEach((_val, id) => {
+      if (!activeIds.has(id)) {
+        serverMonitorHistory.delete(id);
+      }
+    });
+
+    lastFullMonitorCheckAt = Date.now();
+    saveServerMonitorHistory(serverMonitorHistory);
+  })().finally(() => {
+    monitorProbeInFlight = null;
+  });
+
+  return monitorProbeInFlight;
+}
+
+function buildMonitorPayload() {
+  const now = Date.now();
+  const activeCountById = new Map<number, number>();
+  const activeCountByName = new Map<string, number>();
+
+  sessions.forEach((session) => {
+    if (now - session.lastActivity <= SESSION_TIMEOUT_MS) {
+      if (typeof session.serverId === "number") {
+        activeCountById.set(session.serverId, (activeCountById.get(session.serverId) || 0) + 1);
+      } else if (session.serverName) {
+        activeCountByName.set(
+          session.serverName,
+          (activeCountByName.get(session.serverName) || 0) + 1
+        );
+      }
+    }
+  });
+
+  const items = servers.map((srv) => {
+    const history = serverMonitorHistory.get(srv.id) || [];
+    const latest = history.length > 0 ? history[history.length - 1] : null;
+    const okSamples = history.filter((h) => h.ok && typeof h.latencyMs === "number");
+    const latencies = okSamples.map((h) => h.latencyMs as number);
+
+    const avgLatencyMs =
+      latencies.length > 0
+        ? Math.round(latencies.reduce((acc, n) => acc + n, 0) / latencies.length)
+        : null;
+    const minLatencyMs = latencies.length > 0 ? Math.min(...latencies) : null;
+    const maxLatencyMs = latencies.length > 0 ? Math.max(...latencies) : null;
+    const uptimePercent =
+      history.length > 0
+        ? Math.round((history.filter((h) => h.ok).length / history.length) * 1000) / 10
+        : null;
+
+    let status: "online" | "slow" | "offline" | "pending" = "pending";
+    if (latest) {
+      if (!latest.ok) {
+        status = "offline";
+      } else if ((latest.latencyMs ?? 0) > MONITOR_SLOW_THRESHOLD_MS) {
+        status = "slow";
+      } else {
+        status = "online";
+      }
+    }
+
+    const activeUsers =
+      (activeCountById.get(srv.id) || 0) + (activeCountByName.get(srv.name) || 0);
+
+    return {
+      id: srv.id,
+      name: srv.name,
+      url: srv.url,
+      rank: null as number | null,
+      status,
+      lastLatencyMs: latest?.ok ? latest.latencyMs : null,
+      avgLatencyMs,
+      minLatencyMs,
+      maxLatencyMs,
+      uptimePercent,
+      checksCount: history.length,
+      activeUsers,
+      httpStatus: latest ? latest.status : null,
+      lastError: latest && !latest.ok ? latest.error || "Inacessível" : null,
+      lastCheckedAt: latest ? latest.ts : null,
+      history,
+      playback: computeServerPlaybackQuality(srv.id),
+    };
+  });
+
+  // Rank servers: reachable first, higher uptime (>= 5% diff), real playback quality when available, then lower latency
+  const statusWeight = (s: "online" | "slow" | "offline" | "pending") => {
+    if (s === "online") return 0;
+    if (s === "slow") return 1;
+    if (s === "offline") return 2;
+    return 3;
+  };
+
+  items.sort((a, b) => {
+    const wa = statusWeight(a.status);
+    const wb = statusWeight(b.status);
+    if (wa !== wb) return wa - wb;
+
+    if (a.uptimePercent !== null && b.uptimePercent !== null) {
+      if (Math.abs(a.uptimePercent - b.uptimePercent) >= 5) {
+        return b.uptimePercent - a.uptimePercent;
+      }
+    }
+
+    if (
+      a.playback.qualityScore !== null &&
+      b.playback.qualityScore !== null &&
+      Math.abs(a.playback.qualityScore - b.playback.qualityScore) >= 8
+    ) {
+      return b.playback.qualityScore - a.playback.qualityScore;
+    }
+
+    const latA = a.avgLatencyMs ?? a.lastLatencyMs ?? Number.MAX_SAFE_INTEGER;
+    const latB = b.avgLatencyMs ?? b.lastLatencyMs ?? Number.MAX_SAFE_INTEGER;
+    if (latA !== latB) return latA - latB;
+
+    return a.name.localeCompare(b.name);
+  });
+
+  let rankCounter = 1;
+  for (const item of items) {
+    if (item.status === "online" || item.status === "slow") {
+      item.rank = rankCounter++;
+    }
+  }
+
+  const onlineCount = items.filter((i) => i.status === "online").length;
+  const slowCount = items.filter((i) => i.status === "slow").length;
+  const offlineCount = items.filter((i) => i.status === "offline").length;
+  const pendingCount = items.filter((i) => i.status === "pending").length;
+
+  const reachableLatencies = items
+    .filter((i) => (i.status === "online" || i.status === "slow") && i.lastLatencyMs !== null)
+    .map((i) => i.lastLatencyMs as number);
+
+  const overallAvgLatency =
+    reachableLatencies.length > 0
+      ? Math.round(reachableLatencies.reduce((acc, n) => acc + n, 0) / reachableLatencies.length)
+      : null;
+
+  const topServer = items.find((i) => i.rank === 1) || null;
+  const latestTimestamp = items.reduce<number | null>((maxTs, item) => {
+    if (!item.lastCheckedAt) return maxTs;
+    return maxTs === null || item.lastCheckedAt > maxTs ? item.lastCheckedAt : maxTs;
+  }, lastFullMonitorCheckAt);
+
+  const playbackCandidates = items
+    .filter((i) => i.playback.qualityScore !== null)
+    .sort((a, b) => {
+      const scoreDiff = (b.playback.qualityScore ?? -1) - (a.playback.qualityScore ?? -1);
+      if (scoreDiff !== 0) return scoreDiff;
+      const startA = a.playback.avgStartupMs ?? Number.MAX_SAFE_INTEGER;
+      const startB = b.playback.avgStartupMs ?? Number.MAX_SAFE_INTEGER;
+      if (startA !== startB) return startA - startB;
+      return b.playback.plays - a.playback.plays;
+    });
+  const bestPlayback = playbackCandidates[0] || null;
+  const totalPlays24h = items.reduce((sum, i) => sum + i.playback.plays, 0);
+
+  return {
+    servers: items,
+    summary: {
+      totalServers: items.length,
+      onlineCount,
+      slowCount,
+      offlineCount,
+      pendingCount,
+      avgLatencyMs: overallAvgLatency,
+      bestServer: topServer
+        ? {
+            id: topServer.id,
+            name: topServer.name,
+            avgLatencyMs: topServer.avgLatencyMs,
+            lastLatencyMs: topServer.lastLatencyMs,
+            uptimePercent: topServer.uptimePercent,
+          }
+        : null,
+      bestPlaybackServer: bestPlayback
+        ? {
+            id: bestPlayback.id,
+            name: bestPlayback.name,
+            qualityLabel: bestPlayback.playback.qualityLabel,
+            qualityScore: bestPlayback.playback.qualityScore,
+            successRate: bestPlayback.playback.successRate,
+            avgStartupMs: bestPlayback.playback.avgStartupMs,
+            plays: bestPlayback.playback.plays,
+          }
+        : null,
+      totalPlays24h,
+      isChecking: monitorProbeInFlight !== null,
+      lastFullCheckAt: latestTimestamp,
+      intervalSeconds: Math.round(MONITOR_INTERVAL_MS / 1000),
+    },
+  };
+}
 
 const SESSION_TIMEOUT_MS = 5 * 60 * 1000;
 
@@ -1012,8 +1570,59 @@ async function startServer() {
     servers = servers.filter((s) => s.id !== id);
     if (servers.length !== before) {
       saveServers(servers);
+      if (serverMonitorHistory.delete(id)) {
+        saveServerMonitorHistory(serverMonitorHistory);
+      }
+      if (playbackQualityMap.delete(id)) {
+        flushPlaybackQuality(playbackQualityMap);
+      }
     }
     res.json({ success: true });
+  });
+
+  app.get("/api/admin/servers/monitor", adminAuth, (_req, res) => {
+    res.json(buildMonitorPayload());
+  });
+
+  app.post("/api/admin/servers/monitor/check", adminAuth, async (_req, res) => {
+    await probeAllServers(false);
+    res.json(buildMonitorPayload());
+  });
+
+  app.post("/api/admin/servers/monitor/reset-playback", adminAuth, (_req, res) => {
+    playbackQualityMap.clear();
+    flushPlaybackQuality(playbackQualityMap);
+    res.json(buildMonitorPayload());
+  });
+
+  // Silent anonymous playback quality metrics from viewer player (rate-limited, no PII stored)
+  app.post("/api/playback/quality", (req, res) => {
+    const ip = getClientIp(req);
+    const now = Date.now();
+    const bucket = playbackRateLimiter.get(ip);
+    if (!bucket || now > bucket.resetAt) {
+      playbackRateLimiter.set(ip, { count: 1, resetAt: now + 60_000 });
+    } else if (bucket.count >= 60) {
+      return res.status(429).json({ ok: false });
+    } else {
+      bucket.count += 1;
+    }
+
+    const serverId = Number(req.body?.serverId);
+    const event = typeof req.body?.event === "string" ? req.body.event : "";
+    const msRaw = req.body?.ms;
+
+    if (
+      !Number.isFinite(serverId) ||
+      !servers.some((s) => s.id === serverId) ||
+      (event !== "play_start" && event !== "rebuffer" && event !== "play_error")
+    ) {
+      return res.status(400).json({ ok: false });
+    }
+
+    const ms = typeof msRaw === "number" && Number.isFinite(msRaw) ? msRaw : undefined;
+    recordPlaybackEvent(serverId, event, ms);
+    return res.status(204).end();
   });
 
   app.post("/api/admin/servers/:id/test", adminAuth, async (req, res) => {
@@ -1023,28 +1632,15 @@ async function startServer() {
       return res.status(404).json({ error: "Servidor não encontrado." });
     }
 
-    const started = Date.now();
-    try {
-      const { response } = await axiosWithSafeRedirects(`${server.url}/player_api.php`, {
-        method: "get",
-        timeout: 8000,
-        headers: { "User-Agent": STREAM_USER_AGENT },
-      });
-      const latencyMs = Date.now() - started;
-      const reachable = response.status < 500;
-      res.json({
-        reachable,
-        status: response.status,
-        latencyMs,
-      });
-    } catch (err: any) {
-      res.json({
-        reachable: false,
-        status: 0,
-        latencyMs: Date.now() - started,
-        error: err.message || "Falha na conexão",
-      });
-    }
+    const sample = await probeSingleServer(server);
+    saveServerMonitorHistory(serverMonitorHistory);
+
+    res.json({
+      reachable: sample.ok,
+      status: sample.status,
+      latencyMs: sample.latencyMs ?? 0,
+      ...(sample.error ? { error: sample.error } : {}),
+    });
   });
 
   // ============ VIEWER SESSION ROUTES ============
@@ -1281,18 +1877,21 @@ async function startServer() {
   // ============ VIDEO & HLS STREAM PROXY ============
   app.get("/api/stream", async (req, res) => {
     let targetUrl = "";
+    let trackedServerId: number | undefined;
 
     const serverIdRaw = typeof req.query.serverId === "string" ? req.query.serverId : "";
     const streamPathRaw = typeof req.query.path === "string" ? req.query.path : "";
     const signedUrlRaw = typeof req.query.url === "string" ? req.query.url : "";
     const expRaw = typeof req.query.exp === "string" ? req.query.exp : "";
     const sigRaw = typeof req.query.sig === "string" ? req.query.sig : "";
+    const sidRaw = typeof req.query.sid === "string" ? req.query.sid : "";
 
     if (serverIdRaw && streamPathRaw) {
       const server = servers.find((s) => s.id === Number(serverIdRaw));
       if (!server) {
         return res.status(404).send("Servidor não encontrado");
       }
+      trackedServerId = server.id;
 
       // Strict path check: must start with live/, movie/, or series/ and contain no traversal
       const cleanPath = streamPathRaw.replace(/^\/+/, "");
@@ -1306,8 +1905,11 @@ async function startServer() {
 
       targetUrl = `${server.url}/${cleanPath}`;
     } else if (signedUrlRaw && expRaw && sigRaw) {
-      if (!verifyStreamSignature(signedUrlRaw, expRaw, sigRaw)) {
+      if (!verifyStreamSignature(signedUrlRaw, expRaw, sigRaw, sidRaw || undefined)) {
         return res.status(403).send("Assinatura de stream inválida ou expirada");
+      }
+      if (sidRaw && Number.isFinite(Number(sidRaw))) {
+        trackedServerId = Number(sidRaw);
       }
       targetUrl = signedUrlRaw;
     } else {
@@ -1316,6 +1918,7 @@ async function startServer() {
 
     const urlWithoutQuery = targetUrl.toLowerCase().split("?")[0];
     const looksLikeM3U8 = urlWithoutQuery.endsWith(".m3u8");
+    const streamStartMs = Date.now();
 
     try {
       const upstreamHeaders: Record<string, string> = {
@@ -1331,6 +1934,15 @@ async function startServer() {
         timeout: 30000,
         headers: upstreamHeaders,
       });
+
+      const upstreamTtfbMs = Date.now() - streamStartMs;
+      if (trackedServerId !== undefined) {
+        if (response.status >= 200 && response.status < 400) {
+          recordPlaybackEvent(trackedServerId, "stream_ok", upstreamTtfbMs);
+        } else if (response.status >= 400) {
+          recordPlaybackEvent(trackedServerId, "stream_err", upstreamTtfbMs);
+        }
+      }
 
       const contentType = String(response.headers["content-type"] || "").toLowerCase();
       const isM3U8 =
@@ -1359,7 +1971,7 @@ async function startServer() {
         });
 
         const rawPlaylist = Buffer.concat(chunks).toString("utf-8");
-        const rewritten = rewriteHlsPlaylist(rawPlaylist, finalUrl);
+        const rewritten = rewriteHlsPlaylist(rawPlaylist, finalUrl, trackedServerId);
 
         res.setHeader("Content-Type", "application/vnd.apple.mpegurl; charset=utf-8");
         res.setHeader("Cache-Control", "no-cache, no-store");
@@ -1392,6 +2004,9 @@ async function startServer() {
       }
 
       response.data.on("error", (streamErr: Error) => {
+        if (trackedServerId !== undefined) {
+          recordPlaybackEvent(trackedServerId, "stream_err");
+        }
         if (!res.headersSent) {
           res.status(502).end();
         } else {
@@ -1408,6 +2023,9 @@ async function startServer() {
 
       response.data.pipe(res);
     } catch (error: any) {
+      if (trackedServerId !== undefined) {
+        recordPlaybackEvent(trackedServerId, "stream_err", Date.now() - streamStartMs);
+      }
       console.error("[Stream] Proxy error:", error.message);
       if (!res.headersSent) {
         const status = error.message?.includes("não permitido") ? 403 : 502;
@@ -1866,10 +2484,26 @@ async function startServer() {
     console.log(`[WebTV] Data dir: ${DATA_DIR} | Servers: ${servers.length} | App: ${appConfig.appName}`);
   });
 
+  // Periodic background health probes (initial check after 3s, then every 5 min)
+  const initialMonitorTimer = setTimeout(() => {
+    probeAllServers(true).catch((err) => console.error("[Monitor] Initial probe error:", err));
+  }, 3000);
+  initialMonitorTimer.unref();
+
+  const monitorInterval = setInterval(() => {
+    probeAllServers(true).catch((err) => console.error("[Monitor] Periodic probe error:", err));
+  }, MONITOR_INTERVAL_MS);
+  monitorInterval.unref();
+
   // Graceful shutdown for EasyPanel / Docker container stops
   const shutdown = (signal: string) => {
     console.log(`[WebTV] Received ${signal}, shutting down cleanly...`);
+    clearTimeout(initialMonitorTimer);
+    clearInterval(monitorInterval);
     clearInterval(cleanupInterval);
+    if (playbackQualityDirty) {
+      flushPlaybackQuality(playbackQualityMap);
+    }
     httpServer.close(() => {
       process.exit(0);
     });

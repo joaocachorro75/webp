@@ -7,6 +7,81 @@ export interface AdminServer extends Server {
   url: string;
 }
 
+export interface ServerProbeSample {
+  ts: number;
+  ok: boolean;
+  latencyMs: number | null;
+  status: number;
+  error?: string;
+}
+
+export interface ServerPlaybackQuality {
+  plays: number;
+  errors: number;
+  rebuffers: number;
+  rebuffersPerPlay: number | null;
+  avgStartupMs: number | null;
+  avgStreamTtfbMs: number | null;
+  streamRequests: number;
+  streamErrors: number;
+  successRate: number | null;
+  qualityLabel: 'Excelente' | 'Boa' | 'Instável' | 'Ruim' | 'Sem dados';
+  qualityScore: number | null;
+  lastEventAt: number | null;
+}
+
+export interface ServerMonitorItem {
+  id: number;
+  name: string;
+  url: string;
+  rank: number | null;
+  status: 'online' | 'slow' | 'offline' | 'pending';
+  lastLatencyMs: number | null;
+  avgLatencyMs: number | null;
+  minLatencyMs: number | null;
+  maxLatencyMs: number | null;
+  uptimePercent: number | null;
+  checksCount: number;
+  activeUsers: number;
+  httpStatus: number | null;
+  lastError: string | null;
+  lastCheckedAt: number | null;
+  history: ServerProbeSample[];
+  playback: ServerPlaybackQuality;
+}
+
+export interface ServerMonitorResponse {
+  servers: ServerMonitorItem[];
+  summary: {
+    totalServers: number;
+    onlineCount: number;
+    slowCount: number;
+    offlineCount: number;
+    pendingCount: number;
+    avgLatencyMs: number | null;
+    bestServer: {
+      id: number;
+      name: string;
+      avgLatencyMs: number | null;
+      lastLatencyMs: number | null;
+      uptimePercent: number | null;
+    } | null;
+    bestPlaybackServer: {
+      id: number;
+      name: string;
+      qualityLabel: ServerPlaybackQuality['qualityLabel'];
+      qualityScore: number | null;
+      successRate: number | null;
+      avgStartupMs: number | null;
+      plays: number;
+    } | null;
+    totalPlays24h: number;
+    isChecking: boolean;
+    lastFullCheckAt: number | null;
+    intervalSeconds: number;
+  };
+}
+
 export interface UserInfo {
   username: string;
   password?: string;
